@@ -1,10 +1,10 @@
 # Hyper Light Drifter Ultrawide Fix
 
-[![Download](https://img.shields.io/github/v/release/Kejczo/hyper-light-drifter-ultrawide-fix?label=download&style=flat-square)](https://github.com/Kejczo/hyper-light-drifter-ultrawide-fix/releases/latest) [![Downloads](https://img.shields.io/github/downloads/Kejczo/hyper-light-drifter-ultrawide-fix/total?style=flat-square)](https://github.com/Kejczo/hyper-light-drifter-ultrawide-fix/releases)
+[![Download](https://img.shields.io/github/v/release/metankus/hyper-light-drifter-ultrawide-fix?label=download&style=flat-square)](https://github.com/metankus/hyper-light-drifter-ultrawide-fix/releases/latest) [![Downloads](https://img.shields.io/github/downloads/metankus/hyper-light-drifter-ultrawide-fix/total?style=flat-square)](https://github.com/metankus/hyper-light-drifter-ultrawide-fix/releases)
 
 An **ultrawide / widescreen fix for Hyper Light Drifter** on PC. The game normally shows a 16:9 picture; with this mod it fills 21:9 screens (3440x1440, 2560x1080) and wider ones without stretching: you see more of the world on the left and right (Hor+), effects cover the full width, and the HUD can sit at the screen edges. Menus and pop-ups stay in the centered 16:9 area.
 
-**[Download the latest version](https://github.com/Kejczo/hyper-light-drifter-ultrawide-fix/releases/latest)** (the `.zip` under Assets) and extract it into the game folder. Details below.
+**[Download the latest version](https://github.com/metankus/hyper-light-drifter-ultrawide-fix/releases/latest)** (the `.zip` under Assets) and extract it into the game folder. Details below.
 
 ## What it does
 
@@ -117,4 +117,4 @@ running build.bat; the result is build\version.dll.
 
 ## More mods
 
-Other ultrawide fixes and mods: [Kejczo/Mods](https://github.com/Kejczo/Mods).
+Other ultrawide fixes and mods: [metankus/Mods](https://github.com/metankus/Mods).
