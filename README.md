@@ -2,7 +2,7 @@
 
 [![Download](https://img.shields.io/github/v/release/metankus/hyper-light-drifter-ultrawide-fix?label=download&style=flat-square)](https://github.com/metankus/hyper-light-drifter-ultrawide-fix/releases/latest) [![Downloads](https://img.shields.io/github/downloads/metankus/hyper-light-drifter-ultrawide-fix/total?style=flat-square)](https://github.com/metankus/hyper-light-drifter-ultrawide-fix/releases)
 
-An **ultrawide / widescreen fix for Hyper Light Drifter** on PC. The game normally shows a 16:9 picture; with this mod it fills 21:9 screens (3440x1440, 2560x1080) and wider ones without stretching: you see more of the world on the left and right (Hor+), effects cover the full width, and the HUD can sit at the screen edges. Menus and pop-ups stay in the centered 16:9 area.
+An **ultrawide / widescreen fix for Hyper Light Drifter** on PC. The game normally shows a 16:9 picture; with this mod it fills 21:9 screens (3440x1440, 2560x1080) and wider ones without stretching: you see more of the world on the left and right (Hor+), effects cover the full width, and the HUD can sit at the screen edges. Menus and pop-ups stay in the centered 16:9 area. It can also run the game at **120 FPS** at the normal game speed.
 
 **[Download the latest version](https://github.com/metankus/hyper-light-drifter-ultrawide-fix/releases/latest)** (the `.zip` under Assets) and extract it into the game folder. Details below.
 
@@ -22,9 +22,13 @@ An **ultrawide / widescreen fix for Hyper Light Drifter** on PC. The game normal
   The menu follows the mouse correctly.
 - The intro, title screen and autosave notice stay 16:9 with black bars,
   because their art is made for 16:9.
+- 120 FPS (optional, on by default): with the game's own FPS option set to 60,
+  the game runs at 120 frames per second at the normal game speed. Set
+  Fps=60 in ultrawide.ini to keep the game's own 30/60 FPS.
 
-The mod only does something when the game window is wider than 16:9. On a 16:9
-or 16:10 screen the game looks exactly like the original.
+The ultrawide part only does something when the game window is wider than
+16:9. On a 16:9 or 16:10 screen the game looks exactly like the original (the
+120 FPS option works on any screen).
 
 ## Installation
 
@@ -33,7 +37,8 @@ or 16:10 screen the game looks exactly like the original.
    (Usually C:\Program Files (x86)\Steam\steamapps\common\HyperLightDrifter)
 2. Copy version.dll and ultrawide.ini into that folder, next to
    HyperLightDrifter.exe.
-3. Start the game and play in fullscreen.
+3. Start the game and play in fullscreen. For 120 FPS, set the game's own
+   FPS option to 60.
 
 ## Configuration (ultrawide.ini)
 
@@ -50,12 +55,18 @@ HudAspect=0      Width of the area the HUD spreads over with Hud=edges, as an
 ```
 
 ```
+[Framerate]
+Fps=120          120 = 120 FPS while the game's FPS option is 60 (default)
+                 60  = the game's own 30/60 FPS
+```
+
+```
 [Debug]
 Log=1            1 = write a short ultrawide_log.txt into the game folder
 ```
 
 Hud and HudAspect can be changed while the game is running: save the file and
-the HUD moves within about two seconds. Enabled and Log need a restart.
+the HUD moves within about two seconds. Enabled, Fps and Log need a restart.
 The ini file is optional; without it the values above are used. Comments in
 the file must be on their own lines (starting with ;), not after a value.
 
@@ -103,17 +114,42 @@ rendering in memory. Heuristic scanners sometimes flag this technique. The full 
 Please report it with a screenshot, your monitor resolution and the
 ultrawide_log.txt file from the game folder.
 
+**Does the game run faster at 120 FPS?**
+
+No. The game's own 60 FPS mode already scales movement, animations and
+timers by a factor per frame; the mod sets that factor for 120 frames per
+second, so the game speed stays the same and only the motion is smoother.
+If something feels off, set Fps=60 and please report it.
+
 ## How it works
 
 version.dll is a proxy of the Windows system library. When the game starts it
 redirects a few GameMaker built-in functions in memory: the camera and view
 size, the application and screen surfaces, the GUI layer and some draw
 functions. The GUI, made for a 480 pixel wide screen, is moved into the
-centered 16:9 area draw by draw; the HUD gets its own offset. The game files
+centered 16:9 area draw by draw; the HUD gets its own offset. For 120 FPS it
+sets the game speed to 120 and the game's per-frame time factors to match,
+and adjusts the few places that assume 60 frames per second. The game files
 on disk are never changed.
 
 The source code can be built with Visual Studio 2022 (C++ x64 build tools) by
 running build.bat; the result is build\version.dll.
+
+## Changes
+
+### 1.2.0
+
+- New: 120 FPS mode ([Framerate] Fps=120 in ultrawide.ini, on by default;
+  needs the game's FPS option set to 60).
+- Fixed: enemy health bars were drawn far to the left of the enemy.
+- Fixed: the red death screen covered only the left part of the screen.
+- Fixed: the screen-glitch effect showed a coloured band on the right side.
+- Fixed: the right screen edge flickered while walking left in wide rooms.
+- Fixed: a thin dark strip at the left screen edge in wide rooms.
+
+### 1.0.0
+
+- First release.
 
 ## More mods
 

@@ -247,7 +247,8 @@ static void WidenBackBuffer() { WidenPair(g_pairs[1]); }
 // a game) still switch between 16:9 and wide
 void UwTick();
 static void DebugRoomKeys();
-static void D_Draw72(void* s, void* o) { UwTick(); if (g_cfg.debug) DebugRoomKeys(); oDraw72(s, o); WidenBackBuffer(); }
+// framerate.cpp ([Framerate] Fps=120) ticks here too, before the frame draws
+static void D_Draw72(void* s, void* o) { UwTick(); FrTick(); if (g_cfg.debug) DebugRoomKeys(); oDraw72(s, o); WidenBackBuffer(); }
 static void D_Draw75(void* s, void* o) { oDraw75(s, o); WidenBackBuffer(); }
 static RValue* D_SwitchBack(void* s, void* o, RValue* r, int n, RValue** a) { WidenBackBuffer(); return oSwitchBack(s, o, r, n, a); }
 static RValue* D_RefreshBack(void* s, void* o, RValue* r, int n, RValue** a) { WidenBackBuffer(); return oRefreshBack(s, o, r, n, a); }
@@ -506,6 +507,9 @@ static bool MenuOpen(void* screen) {
 }
 // A Draw GUI event run with guiW (and display_get_gui_width) = 480 while ultrawide.
 static int g_inMenuGui = 0;   // inside a menu object's Draw GUI
+static double GuiDxAt(double x, double y);
+static double g_xViewShift = 0;   // XView_0 shift active in the current Draw GUI (world-anchored GUI)
+static bool g_forcePing = false;   // debug F6: every enemy reads as just hit in SCREEN Draw GUI (HP bars shown)
 static void GuiEvent(FnEvent orig, void* s, void* o, bool menu) {
     double off = g_active && !g_pillar ? (ViewW() - 480) / 2 : 0;
     if (off <= 0) { orig(s, o); return; }
@@ -534,10 +538,32 @@ static void GuiEvent(FnEvent orig, void* s, void* o, bool menu) {
         savedX = rv_num(*x); wv = savedV > 0 ? savedV : rv_num(*w);
         rv_set_real(*x, savedX + off * wv / ViewW());
         xMoved = true;
+        g_xViewShift = off * wv / ViewW();
+    }
+    if (g_cfg.debug) { static bool w6 = false; bool d6 = (GetAsyncKeyState(VK_F6) & 0x8000) != 0; if (d6 && !w6) { g_forcePing = !g_forcePing; LogLine("F6: enemy HP bars forced %s", g_forcePing ? "on" : "off"); } w6 = d6; }
+    if (g_cfg.debug && !menu) {   // F11: WorldToWindowX of known world points (enemy bars, bubbles)
+        static bool was = false;
+        bool d = (GetAsyncKeyState(VK_F11) & 0x8000) != 0;
+        if (d && !was) {
+            typedef RValue* (*FnS)(void*, void*, RValue*, int, RValue**);
+            static FnS w2w = (FnS)GmlFuncAddr("Script_WorldToWindowX");
+            std::string t;
+            static const char* gv[] = { "XView_0", "WView_0", "appScale", "vscale", "maxvscale", "camXRemainder", "guiW", "guiRatio", "appW" };
+            for (auto nme : gv) { int id = VarId(nme); RValue* v = id >= 0 ? GlobalVar(id) : nullptr; t += std::string(" ") + nme + "=" + (v ? FormatRV(*v) : "?"); }
+            int ip = VarId("appPos"); if (RValue* v = ip >= 0 ? GlobalVar(ip) : nullptr) t += " appPos=" + FormatRV(*v);
+            LogLine("F11 world->window probe (real XView %g, off %g):%s", savedX, off, t.c_str());
+            for (double dxw : { 0.0, off, 240.0 + off, ViewW() / 2, ViewW() }) {
+                RValue in = rv_real(savedX + dxw), res = rv_real(0); RValue* args[1] = { &in };
+                if (w2w) w2w(s, o, &res, 1, args);
+                LogLine("  world XView+%g -> %s (layout wanted %g, dx there %g)", dxw, FormatRV(res).c_str(), dxw - off, GuiDxAt(dxw - off, 135));
+            }
+        }
+        was = d;
     }
     if (menu) g_inMenuGui++;
     orig(s, o);
     if (xMoved) if (RValue* x = GlobalVar(vX)) rv_set_real(*x, savedX);
+    g_xViewShift = 0;
     if (menu) g_inMenuGui--;
     if (savedV > 0) if (RValue* v = GlobalVar(vW)) rv_set_real(*v, savedV);
     g_inGui--;
@@ -683,7 +709,56 @@ static SprWX SprInfo(int spr) {
 }
 typedef void (*FnSprExt)(void* self, int spr, float sub, float x, float y, float xs, float ys, float rot, int col, float alpha);
 static FnSprExt oSprExt;
+bool g_inHolo = false;
+static FnScript oHolo;
+static RValue* D_Holo(void* s, void* o, RValue* r, int n, RValue** a) {
+    if (g_cfg.debug && g_inGui && !g_menuOpen) { static std::map<std::string, int> seen; std::string t; for (int i = 0; i < n && i < 1; i++) t += FormatRV(*a[i]); char k[64]; snprintf(k, sizeof k, " overlay %d target %d", IntoGuiSurf(), g_tdepth > 0 && g_tdepth <= 64 ? g_tstack[g_tdepth - 1] : -1); t += k; if (seen.size() < 200 && !seen.count(t)) { seen[t] = 1; std::string all; for (int i = 0; i < n && i < 10; i++) all += (i ? ", " : "") + FormatRV(*a[i]); LogLine("DrawHologram(%s)%s", all.c_str(), k); } }
+    g_inHolo = true; RValue* res = oHolo(s, o, r, n, a); g_inHolo = false; return res;
+}
+// WorldToWindowX inside a Draw GUI: with XView_0 shifted it returns the 16:9 layout x, right for draws
+// into the GUI overlay (they get the per-draw shift back). SCREEN's Draw GUI draws the enemy HP bars
+// (and other world-anchored holograms) after SwitchToBackSurface, into the back surface, where no
+// per-draw shift applies: there the shift is given back here (user 12-09: bars far left of the enemy).
+static FnScript oW2W;
+static RValue* D_W2W(void* s, void* o, RValue* r, int n, RValue** a) {
+    RValue* res = oW2W(s, o, r, n, a);
+    if (g_cfg.debug && g_inGui && res && rv_is_number(*res)) {
+        int tg = g_tdepth > 0 && g_tdepth <= 64 ? g_tstack[g_tdepth - 1] : -1;
+        RValue t = rv_real(tg);
+        char k[96]; snprintf(k, sizeof k, "overlay %d depth %d target %d w %g shift %g", IntoGuiSurf(), g_tdepth, tg, tg >= 0 ? SurfDim(hSurfW, t) : -1, g_xViewShift);
+        static std::map<std::string, int> seen;
+        if (seen.size() < 40 && seen[k]++ < 3) LogLine("W2W(%s) = %g, %s, ret %p r %p", n > 0 ? FormatRV(*a[0]).c_str() : "", rv_num(*res), k, (void*)res, (void*)r);
+    }
+    if (g_xViewShift != 0 && !IntoGuiSurf() && res && rv_is_number(*res) && g_tdepth > 0 && g_tdepth <= 64) {
+        RValue t = rv_real(g_tstack[g_tdepth - 1]);   // only the window-scale back surface (2580 wide), not other work surfaces
+        // W2W answers in the target's pixels (back surface: 4 per game px; user log 12-10: +82.5 left the
+        // bars 62 px left = 82.5 x 3/4) -> scale the shift by target width / view width
+        double tw = SurfDim(hSurfW, t);
+        if (tw >= 2 * ViewW()) rv_set_real(*res, rv_num(*res) + g_xViewShift * tw / ViewW());
+    }
+    return res;
+}
 static void D_SprExt(void* self, int spr, float sub, float x, float y, float xs, float ys, float rot, int col, float alpha) {
+    // a 1 px sprite stretched over the full height of a non-overlay target (the death screen's red
+    // fade on the 4x back surface: 480 x 1080 at 0,0) covers the target's full width (user 12-10)
+    if (g_active && g_inGui && rot == 0 && !IntoGuiSurf() && x <= 1 && xs > 0 && ys >= 200 && g_tdepth > 0 && g_tdepth <= 64) {
+        SprWX si = SprInfo(spr);
+        if (si.w > 0 && si.w <= 1) {
+            RValue t = rv_real(g_tstack[g_tdepth - 1]);
+            double tw = SurfDim(hSurfW, t), th = SurfDim(hSurfH, t);
+            if (tw > 0 && fabs(ys - th) < 2 && x + xs < tw - 1) { x = -1; xs = (float)(tw + 2); }
+        }
+    }
+    if (g_cfg.debug && g_inHolo) {   // DrawHologram (enemy HP bars): every distinct draw
+        static std::map<std::string, int> seen; char k[200];
+        snprintf(k, sizeof k, "spr %d at %.0f,%.0f scale %g,%g rot %g overlay %d target %d dx %g gui %d", spr, x, y, xs, ys, rot, IntoGuiSurf(), g_tdepth > 0 && g_tdepth <= 64 ? g_tstack[g_tdepth - 1] : -1, rot == 0 ? SprDx(spr, x, y) : 0, g_inGui);
+        if (seen.size() < 60 && !seen.count(k)) { seen[k] = 1; LogLine("hologram sprite_ext %s", k); }
+    }
+    if (g_cfg.debug && g_inGui && !IntoGuiSurf() && (fabs(xs) > 20 || fabs(ys) > 20)) {   // big stretched sprites outside the overlay
+        static std::map<std::string, int> seen; char k[160];
+        snprintf(k, sizeof k, "spr %d at %g,%g scale %g,%g col %d", spr, x, y, xs, ys, col);
+        if (seen.size() < 40 && !seen.count(k)) { seen[k] = 1; LogLine("sprite_ext outside overlay: %s alpha %g target %d", k, alpha, g_tdepth > 0 && g_tdepth <= 64 ? g_tstack[g_tdepth - 1] : -1); }
+    }
     if (rot == 0 && IntoGuiSurf()) {
         SprWX si = SprInfo(spr);
         double x0 = x - si.xo * xs, x1 = x0 + si.w * xs;
@@ -770,6 +845,14 @@ static void H_StretchedExt(RValue* r, void* s, void* o, int n, RValue* a) { Stre
 static Hook* hDSStr;
 // RefreshBackSurface composes the GUI overlay surface (ViewW x 270) into the back surface (2x):
 // remember its id - draws into it are moved right by the margin (GuiDx), fills widened.
+// debug: draw_sprite_stretched_ext / draw_rectangle_colour / draw_sprite_ext outside the overlay, each distinct call once
+static Hook *hSprStrExt;
+static void LogDistinct(const char* nm, int n, RValue* a) {
+    static std::map<std::string, int> seen;
+    std::string k = std::string(nm) + "(" + FormatArgs(n, a) + ")";
+    if (seen.size() < 80 && !seen.count(k)) { seen[k] = 1; LogLine("%s target %d gui %d", k.c_str(), g_tdepth > 0 && g_tdepth <= 64 ? g_tstack[g_tdepth - 1] : -1, g_inGui); }
+}
+static void H_SprStrExt(RValue* r, void* s, void* o, int n, RValue* a) { if (g_cfg.debug) LogDistinct("draw_sprite_stretched_ext", n, a); CallOrig(hSprStrExt, r, s, o, n, a); }
 static void H_DSStr(RValue* r, void* s, void* o, int n, RValue* a) {
     if (g_cfg.debug) {   // each distinct call once: surface size + args
         static std::map<std::string, int> seen;
@@ -787,8 +870,43 @@ static void H_DSStr(RValue* r, void* s, void* o, int n, RValue* a) {
 // [Debug] F9 toggles "HUD always shown": the char's hud*T timers are held high.
 static FnEvent oCharStep;
 static bool g_hudHold = false;
+// [Debug] LogSpeed=1: once a second, the player's speed (drawX/drawY px per real second), char
+// Steps per second and the game timers' rates - the same numbers at 60 and at the Fps test = game speed kept.
+static void SpeedLog(void* self) {
+    static int on = -1;
+    if (on < 0) on = g_cfg.debug && IniDebugString(L"LogSpeed") == "1";
+    if (!on) return;
+    static int ids[5] = { -2 };
+    static const char* names[5] = { "drawX", "drawY", "roomT", "gameT", "dt_factor" };
+    if (ids[0] == -2) for (int i = 0; i < 5; i++) ids[i] = VarId(names[i]);
+    auto inst = [&](int i) { RValue* v = InstVar(self, ids[i]); return v && rv_is_number(*v) ? rv_num(*v) : NAN; };
+    auto glob = [&](int i) { RValue* v = GlobalVar(ids[i]); return v && rv_is_number(*v) ? rv_num(*v) : NAN; };
+    static long long t0 = 0, tl = 0; static int steps = 0; static double r0, g0, dist = 0, movMs = 0, peak = 0, lx, ly;
+    double x = inst(0), y = inst(1);
+    long long now = QpcNow();
+    if (!t0) { t0 = tl = now; lx = x; ly = y; r0 = glob(2); g0 = glob(3); return; }
+    steps++;
+    double d = std::sqrt((x - lx) * (x - lx) + (y - ly) * (y - ly)), dt = QpcMs(now - tl);
+    lx = x; ly = y; tl = now;
+    if (d > 0 && dt > 0) { dist += d; movMs += dt; if (d / dt * 1000 > peak) peak = d / dt * 1000; }
+    if (d > 0) { static long long q0 = now; LogLine("pos %.2f %.2f %.2f", QpcMs(now - q0), x, y); }   // offline: px/s per move segment
+    double ms = QpcMs(now - t0);
+    if (ms < 1000) return;
+    double s = ms / 1000;
+    // moving speed = px per real second over the steps that moved; peak = fastest single step (dash)
+    LogLine("speed: %.0f steps/s, moving %.1f px/s over %.0f ms, peak %.0f px/s, roomT %.2f/s gameT %.2f/s, dt_factor %g",
+            steps / s, movMs > 0 ? dist / movMs * 1000 : 0, movMs, peak, (glob(2) - r0) / s, (glob(3) - g0) / s, glob(4));
+    t0 = now; r0 = glob(2); g0 = glob(3); steps = 0; dist = 0; movMs = 0; peak = 0;
+}
+
 static void D_CharStep(void* self, void* other) {
     g_charFrames++;
+    if (g_cfg.debug) {   // F5: the char's hp = 0 (death screen test); F10 dump also logs the next frames
+        static bool w5 = false; bool d5 = (GetAsyncKeyState(VK_F5) & 0x8000) != 0;
+        if (d5 && !w5) { int id = VarId("hp"); if (RValue* v = id >= 0 ? InstVar(self, id) : nullptr) { LogLine("F5: char hp %s -> 0", FormatRV(*v).c_str()); rv_set_real(*v, 0); } }
+        w5 = d5;
+    }
+    if (g_cfg.debug) SpeedLog(self);
     if (g_dump > 0) {
         static const char* cv[] = { "mouseDir", "aimDir", "dir", "drawX", "drawY", "drawZ", "z" };
         std::string t;
@@ -831,8 +949,13 @@ static FnVarRef oVarRef;
 static int g_vwId = -1, g_appWId = -1;
 static uintptr_t g_draw64Lo = 0, g_draw64Hi = 0;
 static RValue g_vwTmp, g_appWTmp;
+static int g_pingId = -2, g_pingCId = -2;
 static RValue* D_VarRef(void* inst, int id) {
     RValue* r = oVarRef(inst, id);
+    if (g_forcePing && (id == g_pingId || id == g_pingCId) && r) {
+        uintptr_t ra = (uintptr_t)_ReturnAddress();
+        if (ra >= g_draw64Lo && ra < g_draw64Hi) rv_set_real(*r, 30);
+    }
     if ((id == g_vwId || id == g_appWId) && g_inGui && g_guiOff > 0 && r && rv_is_number(*r)) {
         uintptr_t ra = (uintptr_t)_ReturnAddress();
         if (ra >= g_draw64Lo && ra < g_draw64Hi) { RValue& t = id == g_vwId ? g_vwTmp : g_appWTmp; t = *r; rv_set_real(t, rv_num(*r) * 480 / ViewW()); return &t; }
@@ -845,6 +968,7 @@ static void HookVarRef() {
     size_t n = d64 ? GmlFuncSize(d64) : 0;
     g_vwId = VarId("vw");
     g_appWId = VarId("appW");
+    g_pingId = VarId("hpUIPinged"); g_pingCId = VarId("hpUIPingedCounter");
     if (!g || !n || g_vwId < 0) { LogLine("NOT hooked: variable reads (global/Draw GUI/vw missing)"); return; }
     g_draw64Lo = (uintptr_t)d64; g_draw64Hi = g_draw64Lo + n;
     void** vt = *(void***)g;
@@ -894,6 +1018,11 @@ static void DistortFillRight(RValue* strip) {
 }
 template <int I> static void H_Shift(RValue* r, void* s, void* o, int n, RValue* a) {
     const ShiftHook& sh = g_shift[I];
+    if (g_cfg.debug && g_inHolo && g_inGui) {   // builtins DrawHologram uses inside a Draw GUI
+        static std::map<std::string, int> seen;
+        char key[96]; snprintf(key, sizeof key, "%s overlay %d target %d", sh.name, IntoGuiSurf(), g_tdepth > 0 && g_tdepth <= 64 ? g_tstack[g_tdepth - 1] : -1);
+        if (seen.size() < 60 && seen[key]++ < 2) LogLine("hologram %s(%s)", key, FormatArgs(n, a).c_str());
+    }
     if (g_inDistort && g_cfg.debug) {   // each distinct call shape once (name, argc, width arg)
         static std::map<std::string, int> seen;
         char key[96]; snprintf(key, sizeof key, "%s/%d/%g", sh.name, n, n > 3 && rv_is_number(a[3]) ? rv_num(a[3]) : -1.0);
@@ -950,6 +1079,7 @@ void UltrawideRegister() {
     hCamGetX = AddHook("camera_get_view_x", H_CamGetX, LOG_NONE);
     hStretched = AddHook("draw_sprite_stretched", H_Stretched, LOG_NONE);
     hDSStr = AddHook("draw_surface_stretched", H_DSStr, LOG_NONE);
+    hSprStrExt = AddHook("draw_sprite_stretched_ext", H_SprStrExt, LOG_NONE);
     hStretchedExt = AddHook("draw_sprite_stretched_ext", H_StretchedExt, LOG_NONE);
     hRoomGetName = ResolveOnly("room_get_name");
     hRoomGoto = AddHook("room_goto", H_RoomGoto, LOG_NONE);
@@ -991,11 +1121,14 @@ void UltrawideReady() {
     HookGml("Script_ValidateSurface", (void*)D_Validate, (void**)&oValidate);
     HookGml("Script_DistortionSetup", (void*)D_Distort, (void**)&oDistort);
     HookGml("Script_ScreenSurfDraw", (void*)D_ScreenDraw, (void**)&oScreenDraw);
+    if (g_cfg.debug) HookGml("Script_DrawHologram", (void*)D_Holo, (void**)&oHolo);
+    HookGml("Script_WorldToWindowX", (void*)D_W2W, (void**)&oW2W);
     HookGml("Object_SCREEN_Draw_64", (void*)D_Draw64, (void**)&oDraw64);
     HookGml("Object_char_Step_0", (void*)D_CharStep, (void**)&oCharStep);
     HookGml("Object_Menus_Draw_64", (void*)D_MenusDraw64, (void**)&oMenusDraw64);
     HookGml("Object_Credits_Draw_64", (void*)D_CreditsDraw64, (void**)&oCreditsDraw64);
     HookGml("Object_LibrarianTablet_Draw_64", (void*)D_TabletDraw64, (void**)&oTabletDraw64);
+    FrReady();
 
     fSprW = FindBuiltin("sprite_get_width");
     fSprXo = FindBuiltin("sprite_get_xoffset");

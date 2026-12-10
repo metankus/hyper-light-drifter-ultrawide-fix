@@ -2,7 +2,7 @@
 #include <string>
 #include <windows.h>
 
-#define UW_VERSION "1.0.0"
+#define UW_VERSION "1.2.0"
 
 struct Config {
     bool enabled = true;
@@ -13,6 +13,7 @@ struct Config {
     bool logHud = false;    // [Debug] LogHud: what each GUI object draws where
     bool debug = false;     // [Debug] Debug: test hotkeys + audit
     bool distortFix = true; // [Debug] DistortFix: 480 wide screen-glitch map (0 = vanilla, for A/B)
+    int fps = 60;           // [Framerate] Fps: 120 = run the game's 60 FPS mode at 120; 60 = the game's own 30/60
 };
 extern Config g_cfg;
 const char* HudModeName();
@@ -27,6 +28,11 @@ HWND GameWindow();
 void UwTick();              // per-frame work (throttled): aspect, game globals, surface, GUI
 void UltrawideRegister();
 void UltrawideReady();      // runtime ready (first builtin call)
+
+// framerate.cpp - 120 FPS
+extern bool g_frOn;         // running at 120 now
+void FrReady();             // runtime ready: hooks and patches (only with Fps=120)
+void FrTick();              // every frame (SCREEN pre-draw)
 
 // ui.cpp - GUI layer: 1920x1080 GUI mapped into the centred 16:9 area, fills widened, HUD out.
 struct GuiState {

@@ -53,6 +53,7 @@ static void ReadConfig() {
     g_cfg.logCalls = GetPrivateProfileIntW(L"Debug", L"LogCalls", 0, g_iniPath) != 0;
     g_cfg.debug = GetPrivateProfileIntW(L"Debug", L"Debug", 0, g_iniPath) != 0;
     g_cfg.distortFix = GetPrivateProfileIntW(L"Debug", L"DistortFix", 1, g_iniPath) != 0;
+    g_cfg.fps = GetPrivateProfileIntW(L"Framerate", L"Fps", 60, g_iniPath) == 120 ? 120 : 60;
     g_cfg.logHud = GetPrivateProfileIntW(L"Debug", L"LogHud", 0, g_iniPath) != 0;
     g_stats = GetPrivateProfileIntW(L"Debug", L"Stats", 0, g_iniPath) != 0;
     ReadHudConfig();
@@ -102,7 +103,7 @@ static void Init() {
         lstrcatW(logPath, L"ultrawide_log.txt");
         LogOpen(logPath);
     }
-    LogLine("Hyper Light Drifter ultrawide fix v" UW_VERSION ", enabled=%d hud=%s debug=%d", g_cfg.enabled, HudModeName(), g_cfg.debug);
+    LogLine("Hyper Light Drifter ultrawide fix v" UW_VERSION ", enabled=%d hud=%s fps=%d debug=%d", g_cfg.enabled, HudModeName(), g_cfg.fps, g_cfg.debug);
     if (!RtInit()) return;
     g_logCalls = g_cfg.logCalls;
     bool passive = g_cfg.debug && IniDebugString(L"Passive") == "1";
