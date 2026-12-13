@@ -6,6 +6,10 @@ An **ultrawide / widescreen fix for Hyper Light Drifter** on PC. The game normal
 
 **[Download the latest version](https://github.com/metankus/hyper-light-drifter-ultrawide-fix/releases/latest)** (the `.zip` under Assets) and extract it into the game folder. Details below.
 
+NOTE: version 1.2.1 is UNTESTED IN-GAME. Its 120 FPS timing fixes were made
+from code analysis only. If anything feels wrong, use 1.2.0 (the previous
+release) or set Fps=60, and please report it.
+
 ## What it does
 
 - Gameplay: the camera is widened to your screen's aspect ratio (Hor+). You see
@@ -136,6 +140,14 @@ The source code can be built with Visual Studio 2022 (C++ x64 build tools) by
 running build.bat; the result is build\version.dll.
 
 ## Changes
+
+### 1.2.1
+
+- UNTESTED IN-GAME: made from code analysis only, not played yet.
+- Fixed at 120 FPS: some timers ran twice as fast as at 60 FPS: appearing
+  and vanishing platforms, time-slow fields, flame jets, turret lasers,
+  mines, the enemy white hit flash, door and elevator "locked" shakes, the
+  scatter of collected bones and the bullet trails.
 
 ### 1.2.0
 

@@ -16,6 +16,8 @@
 //   - BlackRainMaker / SickArea / Spawner: per-step spawns tuned for 60 -> their Step runs every
 //     other frame with dt_factor 0.5 (= exactly their 60 FPS behaviour; alarms keep factor 4)
 //   - Menus Step: held-direction repeat timers count frames -> +0.5 per frame (60 FPS repeat rate)
+//   - 1.2.1: frame counters in events that never read dt_* (phase platforms, time-slow fields, flame jets,
+//     turret lasers, mines, enemy hit flash, ...) -> +-0.5 per frame (static review 2026-12-13)
 // Every part checks its bytes first; a part that does not match stays off and logs "NOT".
 #include "ultrawide.h"
 #include "gmrt.h"
@@ -126,6 +128,92 @@ static void D_MenusStep(void* s, void* o) {
     }
 }
 
+// ---- frame counters the 60 FPS port missed (static review 2026-12-13, recon\static_review_2026-12-13.md):
+// events that never read dt_* and count "v += 1" / "v -= 1" per Step or Draw, so at 120 their timers ran
+// twice as fast as at 60 (phase platforms, time-slow fields, flame jets, turret lasers, mines, enemy hit
+// flash, ...). After the event, a counter that moved by exactly +-1 is set back to +-0.5: the game's own
+// comparisons still meet every integer (every other frame) = the 60 FPS timing. Any other change (a reset,
+// a new value) is left alone. Not verified in game yet (1.2.1).
+// bullet trailTimer counts 1 -> 0 and spawns a trail sprite at 0 (every 2nd step); a half step would give
+// every 3rd frame, so its reset to 1 becomes 3 instead (every 4th frame = 30 per second, as at 60).
+enum CtrMode { CTR_HALF, CTR_TRAIL };
+struct CtrSpec { const char* fn; bool script; CtrMode mode; const char* vars[2]; int ids[2]; };
+static CtrSpec g_ctr[] = {
+    { "Object_PhasePlatform_Step_0",     false, CTR_HALF,  { "t" } },
+    { "Object_PhaseDropPlatform_Step_0", false, CTR_HALF,  { "t" } },
+    { "Object_TimeSlower_Step_2",        false, CTR_HALF,  { "t" } },
+    { "Object_FlameJet_Step_0",          false, CTR_HALF,  { "t" } },
+    { "Object_TurretLaser_Step_0",       false, CTR_HALF,  { "t" } },
+    { "Object_Mine_Step_0",              false, CTR_HALF,  { "t" } },
+    { "Object_OtterBody_Step_0",         false, CTR_HALF,  { "pause", "t" } },
+    { "Object_WarpBlockTrap_Step_2",     false, CTR_HALF,  { "delay" } },
+    { "Object_Turret_Other_15",          false, CTR_HALF,  { "ht" } },
+    { "Script_Enemy_Draw",               true,  CTR_HALF,  { "hurtFlashTimer" } },
+    { "Object_RoomDoor_Draw_0",          false, CTR_HALF,  { "failT" } },
+    { "Object_Televator_Draw_0",         false, CTR_HALF,  { "failT" } },
+    { "Object_DrifterBones_Draw_0",      false, CTR_HALF,  { "collectScatterT" } },
+    { "Object_bullet_Step_0",            false, CTR_TRAIL, { "trailTimer" } },
+};
+static const int kCtrN = (int)(sizeof g_ctr / sizeof g_ctr[0]);
+
+struct CtrSnap { bool have[2]; double v[2]; };
+static CtrSnap CtrBefore(const CtrSpec& c, void* s) {
+    CtrSnap b{};
+    for (int i = 0; i < 2; i++) {
+        RValue* r = c.ids[i] >= 0 ? InstVar(s, c.ids[i]) : nullptr;
+        b.have[i] = r && rv_is_number(*r);
+        b.v[i] = b.have[i] ? rv_num(*r) : 0;
+    }
+    return b;
+}
+static void CtrAfter(const CtrSpec& c, void* s, const CtrSnap& b) {
+    for (int i = 0; i < 2; i++) {
+        if (!b.have[i]) continue;
+        RValue* r = InstVar(s, c.ids[i]);
+        if (!r || !rv_is_number(*r)) continue;
+        double now = rv_num(*r);
+        if (c.mode == CTR_HALF) {
+            if (now == b.v[i] + 1) rv_set_real(*r, b.v[i] + 0.5);
+            else if (now == b.v[i] - 1) rv_set_real(*r, b.v[i] - 0.5);
+        } else if (b.v[i] == 0 && now == 1) rv_set_real(*r, 3);
+    }
+}
+template <int N> struct CtrEvent {
+    static FnEvent orig;
+    static void Detour(void* s, void* o) {
+        if (!g_frOn) { orig(s, o); return; }
+        CtrSnap b = CtrBefore(g_ctr[N], s);
+        orig(s, o);
+        CtrAfter(g_ctr[N], s, b);
+    }
+};
+template <int N> FnEvent CtrEvent<N>::orig = nullptr;
+template <int N> struct CtrScript {
+    static FnScript orig;
+    static RValue* Detour(void* s, void* o, RValue* r, int n, RValue** a) {
+        if (!g_frOn) return orig(s, o, r, n, a);
+        CtrSnap b = CtrBefore(g_ctr[N], s);
+        RValue* res = orig(s, o, r, n, a);
+        CtrAfter(g_ctr[N], s, b);
+        return res;
+    }
+};
+template <int N> FnScript CtrScript<N>::orig = nullptr;
+
+template <int N> static int HookCounters() {
+    int ok = HookCounters<N - 1>();
+    CtrSpec& c = g_ctr[N - 1];
+    bool ids = false;
+    for (int i = 0; i < 2; i++) { c.ids[i] = c.vars[i] ? VarId(c.vars[i]) : -1; ids |= c.ids[i] >= 0; }
+    if (!ids) { LogLine("framerate: NOT hooked: counters of %s (vars missing)", c.fn); return ok; }
+    uint8_t* f = (uint8_t*)GmlFuncAddr(c.fn);
+    void* o = c.script ? InlineHook(f, kPrologue, 19, (void*)CtrScript<N - 1>::Detour, c.fn)
+                       : InlineHook(f, kPrologue, 19, (void*)CtrEvent<N - 1>::Detour, c.fn);
+    if (c.script) CtrScript<N - 1>::orig = (FnScript)o; else CtrEvent<N - 1>::orig = (FnEvent)o;
+    return ok + (o ? 1 : 0);
+}
+template <> int HookCounters<0>() { return 0; }
+
 static bool Match(const uint8_t* p, const uint8_t* sig, size_t n) { return memcmp(p, sig, n) == 0; }
 
 static void HookEvent(const char* name, void* detour, FnEvent* orig) {
@@ -198,6 +286,10 @@ void FrReady() {
         for (int i = 0; i < 4; i++) ok &= (idMenuT[i] = VarId(names[i])) >= 0;
         if (ok) HookEvent("Object_Menus_Step_2", (void*)D_MenusStep, &oMenusStep);
         else LogLine("framerate: NOT hooked: menu repeat timers (var missing)");
+    }
+    {
+        int n = HookCounters<kCtrN>();
+        LogLine("framerate: frame counters at 60 FPS speed in %d of %d events", n, kCtrN);
     }
     oAdjPos = (FnScript)InlineHook((uint8_t*)GmlFuncAddr("Script_juju_framerate_adjust_position"), kPrologueAdjPos, 19, (void*)D_AdjPos, "Script_juju_framerate_adjust_position");
     g_ready = true;
