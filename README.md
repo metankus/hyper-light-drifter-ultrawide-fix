@@ -6,10 +6,9 @@ An **ultrawide / widescreen fix for Hyper Light Drifter** on PC. The game normal
 
 **[Download the latest version](https://github.com/metankus/hyper-light-drifter-ultrawide-fix/releases/latest)** (the `.zip` under Assets) and extract it into the game folder. Details below.
 
-NOTE: version 1.2.0.1 is UNTESTED IN-GAME. It is newer than 1.2.1 (which was
-not tested either); all changes since 1.2.0 were made from code analysis only.
-If anything looks or feels wrong, use 1.2.0, the last version tested in the
-game, and please report it.
+NOTE: version 1.2.0.1 is UNTESTED IN-GAME. All changes since 1.2.0 were made
+from code analysis only. If anything looks or feels wrong, use 1.2.0, the last
+version tested in the game, and please report it.
 
 ## What it does
 
@@ -141,7 +140,7 @@ running build.bat; the result is build\version.dll.
 
 ## Changes
 
-### 1.2.0.1 (newer than 1.2.1)
+### 1.2.0.1
 
 - UNTESTED IN-GAME: made from code analysis only, not played yet.
 - Changed: the gameplay HUD is meant to stay at the same place on the screen
@@ -152,18 +151,12 @@ running build.bat; the result is build\version.dll.
 - Changed: the outfit menu and foreground scenery no longer get the sideways
   offset that is meant for the HUD.
 - Changed: videos played in wide rooms are kept 16:9 in the middle.
-- Changed at 120 FPS: more counters that ran twice as fast as at 60 FPS now
-  use the 60 FPS speed: drop platforms, the jumps of some enemies and tossed
-  enemies, dodge and attack timers of some enemies, rocket acceleration, the
-  shot buffer of two shotguns, and several small visual effects.
-
-### 1.2.1
-
-- UNTESTED IN-GAME: made from code analysis only, not played yet.
-- Fixed at 120 FPS: some timers ran twice as fast as at 60 FPS: appearing
-  and vanishing platforms, time-slow fields, flame jets, turret lasers,
-  mines, the enemy white hit flash, door and elevator "locked" shakes, the
-  scatter of collected bones and the bullet trails.
+- Changed at 120 FPS: counters that ran twice as fast as at 60 FPS now use the
+  60 FPS speed: appearing, vanishing and drop platforms, time-slow fields,
+  flame jets, turret lasers, mines, rocket acceleration, the jumps, dodge and
+  attack timers of some enemies, tossed enemies, the shot buffer of two
+  shotguns, the enemy white hit flash, door and elevator "locked" shakes, the
+  scatter of collected bones, bullet trails and other small visual effects.
 
 ### 1.2.0
 

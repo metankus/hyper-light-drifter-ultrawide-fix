@@ -1034,7 +1034,7 @@ static void D_SprExt(void* self, int spr, float sub, float x, float y, float xs,
             // past the wide screen, so on the wide screen the left one is dropped too (user 12-09)
             if (g_active && ys >= 269) return;
         } else if (!g_inGui && si.w <= 1 && ys >= 269 && l >= ViewW() - 3) {
-            return;   // that right twin: at the wide view's last column (up to 1.2.1 the offset moved it out)
+            return;   // that right twin: at the wide view's last column (up to 1.2.0 the offset moved it out)
         } else if (l >= 478 && r <= 481) {
             x += (float)(ViewW() - 480);   // and one at the right edge moves to the screen's right edge
         } else {

@@ -16,9 +16,9 @@
 //   - BlackRainMaker / SickArea / Spawner: per-step spawns tuned for 60 -> their Step runs every
 //     other frame with dt_factor 0.5 (= exactly their 60 FPS behaviour; alarms keep factor 4)
 //   - Menus Step: held-direction repeat timers count frames -> +0.5 per frame (60 FPS repeat rate)
-//   - 1.2.1: frame counters in events that never read dt_* (phase platforms, time-slow fields, flame jets,
+//   - 1.2.0.1: frame counters in events that never read dt_* (phase platforms, time-slow fields, flame jets,
 //     turret lasers, mines, enemy hit flash, ...) -> +-0.5 per frame (static review 2026-12-13)
-//   - 1.2.0.1: more of the same found by the second static pass (2026-12-26): g_ctr rows + g_half, the
+//   - more of the same found by the second static pass (2026-12-26): g_ctr rows + g_half, the
 //     constants of single unscaled statements (gravity of tossed enemies, dodge timers, ...) halved in place
 // Every part checks its bytes first; a part that does not match stays off and logs "NOT".
 #include "ultrawide.h"
