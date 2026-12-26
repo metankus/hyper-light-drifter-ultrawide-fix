@@ -18,6 +18,8 @@
 //   - Menus Step: held-direction repeat timers count frames -> +0.5 per frame (60 FPS repeat rate)
 //   - 1.2.1: frame counters in events that never read dt_* (phase platforms, time-slow fields, flame jets,
 //     turret lasers, mines, enemy hit flash, ...) -> +-0.5 per frame (static review 2026-12-13)
+//   - 1.2.0.1: more of the same found by the second static pass (2026-12-26): g_ctr rows + g_half, the
+//     constants of single unscaled statements (gravity of tossed enemies, dodge timers, ...) halved in place
 // Every part checks its bytes first; a part that does not match stays off and logs "NOT".
 #include "ultrawide.h"
 #include "gmrt.h"
@@ -42,10 +44,12 @@ static TRoutine fSetSpeed = nullptr, fGetSpeed = nullptr;
 static uint8_t* g_immFirst[2] = {};      // imm64 of "mov rcx, 0.5" in IsFirstFrame and enemy Step
 static double* g_adjDiv = nullptr;       // divisor read by juju_framerate_adjust_image (2.0 vanilla)
 
+static void SetHalf(bool on);
 static void SetConsts(bool on) {
     double first = on ? 0.25 : 0.5;
     for (uint8_t* p : g_immFirst) if (p) WriteGameCode(p, &first, 8);
     if (g_adjDiv) *g_adjDiv = on ? 4.0 / 3.0 : 2.0;
+    SetHalf(on);
 }
 
 static bool Phase30() { return (g_frame & 3) == 0; }   // one frame in four at 120 = 30 Hz
@@ -133,14 +137,13 @@ static void D_MenusStep(void* s, void* o) {
 // twice as fast as at 60 (phase platforms, time-slow fields, flame jets, turret lasers, mines, enemy hit
 // flash, ...). After the event, a counter that moved by exactly +-1 is set back to +-0.5: the game's own
 // comparisons still meet every integer (every other frame) = the 60 FPS timing. Any other change (a reset,
-// a new value) is left alone. Not verified in game yet (1.2.1).
+// a new value) is left alone. Not verified in game yet.
 // bullet trailTimer counts 1 -> 0 and spawns a trail sprite at 0 (every 2nd step); a half step would give
 // every 3rd frame, so its reset to 1 becomes 3 instead (every 4th frame = 30 per second, as at 60).
 enum CtrMode { CTR_HALF, CTR_TRAIL };
-struct CtrSpec { const char* fn; bool script; CtrMode mode; const char* vars[2]; int ids[2]; };
+struct CtrSpec { const char* fn; bool script; CtrMode mode; const char* vars[2]; double step = 1; int ids[2] = { -1, -1 }; };
 static CtrSpec g_ctr[] = {
     { "Object_PhasePlatform_Step_0",     false, CTR_HALF,  { "t" } },
-    { "Object_PhaseDropPlatform_Step_0", false, CTR_HALF,  { "t" } },
     { "Object_TimeSlower_Step_2",        false, CTR_HALF,  { "t" } },
     { "Object_FlameJet_Step_0",          false, CTR_HALF,  { "t" } },
     { "Object_TurretLaser_Step_0",       false, CTR_HALF,  { "t" } },
@@ -153,6 +156,15 @@ static CtrSpec g_ctr[] = {
     { "Object_Televator_Draw_0",         false, CTR_HALF,  { "failT" } },
     { "Object_DrifterBones_Draw_0",      false, CTR_HALF,  { "collectScatterT" } },
     { "Object_bullet_Step_0",            false, CTR_TRAIL, { "trailTimer" } },
+    // 1.2.0.1
+    { "Script_Char_SUpdateDiamondShotgun", true, CTR_HALF, { "shootQueue" } },      // shot buffer (11 frames)
+    { "Object_AlphaWolf_Other_15",       false, CTR_HALF,  { "seenTimer" } },
+    { "Object_rocket_Other_15",          false, CTR_HALF,  { "minspd" }, 0.1 },     // rockets speed up over time
+    { "Object_ModuleSocket_Step_2",      false, CTR_HALF,  { "vibePulse" } },
+    { "Object_AlucardModuleSocket_Step_2", false, CTR_HALF, { "vibePulse" } },
+    { "Object_AbyssDoor_Step_2",         false, CTR_HALF,  { "vibePulse" } },
+    { "Object_char_Draw_0",              false, CTR_HALF,  { "healthPickupT" } },
+    { "Script_DrawHologramGridMenu",     true,  CTR_HALF,  { "hologramGridT" } },
 };
 static const int kCtrN = (int)(sizeof g_ctr / sizeof g_ctr[0]);
 
@@ -173,8 +185,8 @@ static void CtrAfter(const CtrSpec& c, void* s, const CtrSnap& b) {
         if (!r || !rv_is_number(*r)) continue;
         double now = rv_num(*r);
         if (c.mode == CTR_HALF) {
-            if (now == b.v[i] + 1) rv_set_real(*r, b.v[i] + 0.5);
-            else if (now == b.v[i] - 1) rv_set_real(*r, b.v[i] - 0.5);
+            double d = now - b.v[i];
+            if (std::fabs(std::fabs(d) - c.step) < 1e-9) rv_set_real(*r, b.v[i] + d / 2);
         } else if (b.v[i] == 0 && now == 1) rv_set_real(*r, 3);
     }
 }
@@ -213,6 +225,102 @@ template <int N> static int HookCounters() {
     return ok + (o ? 1 : 0);
 }
 template <> int HookCounters<0>() { return 0; }
+
+// SCREEN Draw GUI (hooked in ultrawide.cpp): counters of the enemy bar / map module pop-ups
+static CtrSpec g_ctr64 = { "Object_SCREEN_Draw_64", false, CTR_HALF, { "hpShowEnemyCounter", "mapModuleShowCounter" } };
+static CtrSnap g_snap64;
+void FrDraw64Before(void* self) { if (g_frOn) g_snap64 = CtrBefore(g_ctr64, self); }
+void FrDraw64After(void* self) { if (g_frOn) CtrAfter(g_ctr64, self, g_snap64); }
+
+// Drop platforms: t counts like above; strength goes down 1 per frame under the player, comes back 1 per
+// frame, and strengthMax / offTime per frame while the platform is gone (= when it returns).
+static FnEvent oDropPlat;
+static int idDrop[4] = { -1, -1, -1, -1 };   // t, strength, strengthMax, offTime
+static void D_DropPlat(void* s, void* o) {
+    if (!g_frOn) { oDropPlat(s, o); return; }
+    double b[4]; bool have[4];
+    for (int i = 0; i < 4; i++) {
+        RValue* r = InstVar(s, idDrop[i]);
+        have[i] = r && rv_is_number(*r);
+        b[i] = have[i] ? rv_num(*r) : 0;
+    }
+    oDropPlat(s, o);
+    double back = have[2] && have[3] && b[3] > 0 ? b[2] / b[3] : 0;
+    for (int i = 0; i < 2; i++) {
+        if (!have[i]) continue;
+        RValue* r = InstVar(s, idDrop[i]);
+        if (!r || !rv_is_number(*r)) continue;
+        double d = rv_num(*r) - b[i];
+        if (std::fabs(std::fabs(d) - 1) < 1e-9 || (i == 1 && back > 0 && std::fabs(d - back) < 1e-9)) rv_set_real(*r, b[i] + d / 2);
+    }
+}
+
+// ---- single statements "v += c" / "v -= c" run every frame without a dt factor (static pass 2026-12-26):
+// the constant of exactly that instruction is halved while running at 120. Two encodings:
+//   mov r64, imm64 (the constant itself)  |  movsd/addsd xmm, [rip+disp] (pointed at an own slot)
+struct HalfConst { uint32_t rva; const char* fn; double v; uint8_t* imm = nullptr; double* slot = nullptr; };
+static HalfConst g_half[] = {
+    { 0x094E1F3, "Object_BatteryCharger_Collision_char", 1.0 },          // loadtime -= 1
+    { 0x11116D6, "Object_dirk_Other_15", 1.0 },                          // noDodgeTimer -= 1
+    { 0x10E0C7D, "Object_AlphaWolf_Other_15", 0.9 },                     // zspd -= 0.9 (jump gravity)
+    { 0x085CD74, "Object_enemy_Step_0", 0.5 },                           // zspd -= 0.5 (tossed enemy)
+    { 0x01B9CEE, "Script_Char_SUpdateDiamondBlunderbuss", 1.0 },         // shootQueue -= 1
+    { 0x0F73234, "Object_SoccerBall_Step_0", 0.9 },                      // zspd -= 0.9
+    { 0x10D021D, "Object_deadHallucination_Step_0", 0.2 },               // accel += 0.2
+    { 0x1208637, "Object_GhostBeamBird_Other_15", -1.0 },                // turnBackTime -= 1
+    { 0x120864D, "Object_GhostBeamBird_Other_15", -1.0 },
+    { 0x13B58AD, "Object_GunSlinger_Other_15", 1.0 },                    // zspd -= 1
+    { 0x13B8F97, "Object_GunSlinger_Other_15", 1.0 },                    // nearCharTime += 1
+    { 0x13B8FD9, "Object_GunSlinger_Other_15", 1.0 },
+    { 0x13E8476, "Object_DiamondSpider_Other_15", 1.0 },                 // eyehold -= 1
+    { 0x14EEB2C, "Object_BlackRain_Step_0", 0.5 },                       // yspd -= 0.5
+    { 0x151C807, "Object_LeakyRainPart_Step_0", 0.9 },                   // yspd += 0.9
+    { 0x14F6D03, "Object_RainbowGlitter_Step_0", 0.2 },                  // glitterYspd[] -= 0.2
+    { 0x14F70FE, "Object_RainbowGlitter_Step_0", 0.02040816326530612 },  // glitterAlpha[] -= 1/49
+    { 0x0C79EE5, "Object_Menus_Step_2", 1.0 },                           // menuBgFade += 1
+    { 0x0C79F24, "Object_Menus_Step_2", 1.0 },
+    { 0x0A9718B, "Object_SCREEN_Step_0", 1.0 },                          // fritzfadestall += 1
+    { 0x0A97DB4, "Object_SCREEN_Step_0", 1.0 },
+    { 0x005C946, "Script_Char_Control", -1.0 },                          // dyingBleedTimer -= 1
+    { 0x005C97C, "Script_Char_Control", -1.0 },
+    { 0x079C573, "Script_op_obj_deact", -1.0 },                          // deactTimeout -= 1
+    { 0x055805D, "Script_DrawEffects", 0.25 },                           // addedEffects[] += 0.25 (water/acid sparkles)
+};
+static const int kHalfN = (int)(sizeof g_half / sizeof g_half[0]);
+static void SetHalf(bool on) {
+    for (HalfConst& h : g_half) {
+        double v = on ? h.v / 2 : h.v;
+        if (h.imm) WriteGameCode(h.imm, &v, 8);
+        else if (h.slot) *h.slot = v;
+    }
+}
+static int PatchHalf() {
+    int ok = 0;
+    for (HalfConst& h : g_half) {
+        uint8_t* p = g_mod.base + h.rva;
+        const char* own = GmlFuncOf(p);
+        bool good = false;
+        if (own && !strcmp(own, h.fn)) {
+            if ((p[0] == 0x48 || p[0] == 0x49) && (p[1] & 0xF8) == 0xB8) {
+                if (std::fabs(*(double*)(p + 2) - h.v) < 1e-12) { h.imm = p + 2; good = true; }
+            } else if (p[0] == 0xF2) {
+                int i = p[1] == 0x44 ? 2 : 1;   // REX.R: xmm8-15
+                if (p[i] == 0x0F && (p[i + 1] == 0x10 || p[i + 1] == 0x58) && (p[i + 2] & 0xC7) == 0x05) {
+                    uint8_t* next = p + i + 7;
+                    uint8_t* c = next + *(int32_t*)(p + i + 3);
+                    if (c > g_mod.base && g_mod.InRData((uintptr_t)c) && std::fabs(*(double*)c - h.v) < 1e-12 && (h.slot = (double*)AllocNearExe(8)) != nullptr) {
+                        *h.slot = h.v;
+                        int32_t disp = (int32_t)((intptr_t)h.slot - (intptr_t)next);
+                        WriteGameCode(p + i + 3, &disp, 4);
+                        good = true;
+                    }
+                }
+            }
+        }
+        if (good) ok++; else LogLine("framerate: NOT patched: constant %g in %s (%X)", h.v, h.fn, h.rva);
+    }
+    return ok;
+}
 
 static bool Match(const uint8_t* p, const uint8_t* sig, size_t n) { return memcmp(p, sig, n) == 0; }
 
@@ -289,8 +397,16 @@ void FrReady() {
     }
     {
         int n = HookCounters<kCtrN>();
-        LogLine("framerate: frame counters at 60 FPS speed in %d of %d events", n, kCtrN);
+        LogLine("framerate: frame counters at 60 FPS speed in %d of %d events, %d of %d constants", n, kCtrN, PatchHalf(), kHalfN);
     }
+    {
+        const char* names[4] = { "t", "strength", "strengthMax", "offTime" };
+        bool ok = true;
+        for (int i = 0; i < 4; i++) ok &= (idDrop[i] = VarId(names[i])) >= 0;
+        if (ok) HookEvent("Object_PhaseDropPlatform_Step_0", (void*)D_DropPlat, &oDropPlat);
+        else LogLine("framerate: NOT hooked: drop platforms (var missing)");
+    }
+    for (int i = 0; i < 2; i++) g_ctr64.ids[i] = VarId(g_ctr64.vars[i]);
     oAdjPos = (FnScript)InlineHook((uint8_t*)GmlFuncAddr("Script_juju_framerate_adjust_position"), kPrologueAdjPos, 19, (void*)D_AdjPos, "Script_juju_framerate_adjust_position");
     g_ready = true;
     LogLine("framerate: ready (120 while the game's FPS option is 60)");

@@ -90,7 +90,7 @@ uint8_t* FindPattern(const char* sigHex, uint8_t* from, uint8_t* to) {
     if (!ParseSig(sigHex, sig) || sig[0] < 0) return nullptr;
     if (!from) from = g_mod.text;
     if (!to) to = g_mod.text + g_mod.textSize;
-    uint8_t* end = to - sig.size();
+    uint8_t* end = to - sig.size() + 1;   // last start that still fits (was one short, 2026-12-15)
     for (uint8_t* p = from; p < end;) {
         p = (uint8_t*)memchr(p, sig[0], end - p);
         if (!p) return nullptr;
@@ -378,7 +378,7 @@ uint8_t* FindVarGetter(const char* name) {
     size_t n = strlen(name) + 1;
     uint8_t* rd = g_mod.rdata;
     for (size_t i = 1; i + n <= g_mod.rdataSize; i++) {
-        if (rd[i - 1] != 0 || memcmp(rd + i, name, n) != 0) continue;
+        if (rd[i] != (uint8_t)name[0] || memcmp(rd + i, name, n) != 0) continue;   // no NUL needed before it (merged string tails, 2026-12-23)
         uintptr_t str = (uintptr_t)(rd + i);
         uint8_t* t = g_mod.text;
         for (size_t k = 20; k + 7 <= g_mod.textSize; k++) {

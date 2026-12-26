@@ -6,9 +6,10 @@ An **ultrawide / widescreen fix for Hyper Light Drifter** on PC. The game normal
 
 **[Download the latest version](https://github.com/metankus/hyper-light-drifter-ultrawide-fix/releases/latest)** (the `.zip` under Assets) and extract it into the game folder. Details below.
 
-NOTE: version 1.2.1 is UNTESTED IN-GAME. Its 120 FPS timing fixes were made
-from code analysis only. If anything feels wrong, use 1.2.0 (the previous
-release) or set Fps=60, and please report it.
+NOTE: version 1.2.0.1 is UNTESTED IN-GAME. It is newer than 1.2.1 (which was
+not tested either); all changes since 1.2.0 were made from code analysis only.
+If anything looks or feels wrong, use 1.2.0, the last version tested in the
+game, and please report it.
 
 ## What it does
 
@@ -17,7 +18,8 @@ release) or set Fps=60, and please report it.
   lighting and screen effects cover the full width.
 - Rooms narrower than your screen (shops, vaults, some boss arenas and
   challenge rooms) are shown at their full width with black bars on the sides,
-  so you never look past the edge of a level.
+  so you never look past the edge of a level. The gameplay HUD keeps its
+  place on the screen there, on the black bars if needed.
 - Gameplay HUD: by default halfway between the screen edges and its original
   position. Can be moved to the edges or kept in the original position - see
   CONFIGURATION.
@@ -76,8 +78,6 @@ the file must be on their own lines (starting with ;), not after a value.
 
 ## Known issues
 
-- While the pause menu, inventory or map is open, the HUD is drawn at its
-  original 16:9 position; it goes back when the menu closes.
 - During the short screen-glitch effect, the extra area on the right is shown
   without the glitch's row shifts (its colour wash still applies).
 - One of the tutorial pop-ups may sit slightly left of the center.
@@ -140,6 +140,22 @@ The source code can be built with Visual Studio 2022 (C++ x64 build tools) by
 running build.bat; the result is build\version.dll.
 
 ## Changes
+
+### 1.2.0.1 (newer than 1.2.1)
+
+- UNTESTED IN-GAME: made from code analysis only, not played yet.
+- Changed: the gameplay HUD is meant to stay at the same place on the screen
+  in every room. In rooms narrower than the screen it is drawn over the black
+  bars instead of moving inwards with the picture.
+- Changed: the HUD should no longer jump to its 16:9 position while the pause
+  menu, inventory or map is open.
+- Changed: the outfit menu and foreground scenery no longer get the sideways
+  offset that is meant for the HUD.
+- Changed: videos played in wide rooms are kept 16:9 in the middle.
+- Changed at 120 FPS: more counters that ran twice as fast as at 60 FPS now
+  use the 60 FPS speed: drop platforms, the jumps of some enemies and tossed
+  enemies, dodge and attack timers of some enemies, rocket acceleration, the
+  shot buffer of two shotguns, and several small visual effects.
 
 ### 1.2.1
 

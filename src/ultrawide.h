@@ -2,7 +2,7 @@
 #include <string>
 #include <windows.h>
 
-#define UW_VERSION "1.2.1"
+#define UW_VERSION "1.2.0.1"
 
 struct Config {
     bool enabled = true;
@@ -33,6 +33,8 @@ void UltrawideReady();      // runtime ready (first builtin call)
 extern bool g_frOn;         // running at 120 now
 void FrReady();             // runtime ready: hooks and patches (only with Fps=120)
 void FrTick();              // every frame (SCREEN pre-draw)
+void FrDraw64Before(void* self);   // around SCREEN Draw GUI
+void FrDraw64After(void* self);
 
 // ui.cpp - GUI layer: 1920x1080 GUI mapped into the centred 16:9 area, fills widened, HUD out.
 struct GuiState {

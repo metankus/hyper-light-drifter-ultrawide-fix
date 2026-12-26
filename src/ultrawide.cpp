@@ -241,7 +241,12 @@ static const char kGmlPrologue[] = "55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC
 typedef void (*FnEvent)(void* self, void* other);
 typedef RValue* (*FnScript)(void* self, void* other, RValue* res, int argc, RValue** args);
 static FnEvent oDraw72, oDraw75;
-static FnScript oSwitchBack, oRefreshBack;
+static FnScript oSwitchBack, oRefreshBack, oRefreshScreen;
+static void HudCompose();   // HUD on the black sides of narrow rooms (below)
+static void HudShow();
+static void HudFrame();
+extern bool g_showPic;
+extern int g_in64;          // inside SCREEN's Draw GUI
 static void WidenBackBuffer() { WidenPair(g_pairs[1]); }
 // Pre-Draw also ticks (before the frame draws): rooms without camera_set_view_size calls (title after
 // a game) still switch between 16:9 and wide
@@ -251,7 +256,16 @@ static void DebugRoomKeys();
 static void D_Draw72(void* s, void* o) { UwTick(); FrTick(); if (g_cfg.debug) DebugRoomKeys(); oDraw72(s, o); WidenBackBuffer(); }
 static void D_Draw75(void* s, void* o) { oDraw75(s, o); WidenBackBuffer(); }
 static RValue* D_SwitchBack(void* s, void* o, RValue* r, int n, RValue** a) { WidenBackBuffer(); return oSwitchBack(s, o, r, n, a); }
-static RValue* D_RefreshBack(void* s, void* o, RValue* r, int n, RValue** a) { WidenBackBuffer(); return oRefreshBack(s, o, r, n, a); }
+static RValue* D_RefreshBack(void* s, void* o, RValue* r, int n, RValue** a) { WidenBackBuffer(); RValue* res = oRefreshBack(s, o, r, n, a); HudCompose(); return res; }
+extern double g_pic[4];
+static RValue* D_RefreshScreen(void* s, void* o, RValue* r, int n, RValue** a) {
+    g_pic[2] = 0;
+    g_showPic = true;
+    RValue* res = oRefreshScreen(s, o, r, n, a);
+    g_showPic = false;
+    HudShow();
+    return res;
+}
 // ValidateSurface(surface, w, h): (re)creates a surface when its size differs - make 16:9 sizes
 // wide here, so surfaces made inside the event that computes their size are wide from the start.
 static FnScript oValidate;
@@ -283,6 +297,17 @@ static RValue* D_ScreenDraw(void* s, void* o, RValue* r, int n, RValue** a) {
     g_inScreenDraw = true;
     RValue* res = oScreenDraw(s, o, r, n, a);
     g_inScreenDraw = false;
+    return res;
+}
+// Cutscene videos (hld_video_draw, SCREEN post-draw): copied into a surface of the video's own size and
+// drawn over the view. In a wide room the surface must keep its size (the frames are written into it
+// byte by byte) and the picture stays 16:9 in the middle.
+bool g_inVideo = false;
+static FnScript oVideo;
+static RValue* D_Video(void* s, void* o, RValue* r, int n, RValue** a) {
+    g_inVideo = true;
+    RValue* res = oVideo(s, o, r, n, a);
+    g_inVideo = false;
     return res;
 }
 static RValue* D_Validate(void* s, void* o, RValue* r, int n, RValue** a) {
@@ -398,6 +423,7 @@ static void H_SurfFree(RValue* r, void* self, void* other, int argc, RValue* arg
 
 // surface_create(w, h) - screen/back surfaces 480x270 and 1920x1080
 static void H_SurfCreate(RValue* r, void* self, void* other, int argc, RValue* args) {
+    if (g_inVideo) { CallOrig(hSurfCreate, r, self, other, argc, args); return; }
     UpdateAspect();
     // 16:9 surfaces >= 270 high (with vw/app_back_buffer_w widened the game's own checks agree)
     WidenArgs("surface_create", argc, args, 0, 1, 270, true);
@@ -593,7 +619,12 @@ static void D_Draw64(void* s, void* o) {
     g_charFrames = 0;
     if (menu != g_menuOpen && g_cfg.logCalls) LogLine("GUI: menu %s", menu ? "open" : "closed");
     g_menuOpen = menu;
+    HudFrame();
+    FrDraw64Before(s);
+    g_in64++;
     GuiEvent(oDraw64, s, o, false);
+    g_in64--;
+    FrDraw64After(s);
 }
 // Draw GUI of the menu objects: laid out on the 480 GUI as well, always centred.
 static FnEvent oMenusDraw64, oCreditsDraw64, oTabletDraw64;
@@ -665,44 +696,264 @@ static inline bool IntoGuiSurf() {
 static inline bool GuiFullWidth(double l, double r) { return IntoGuiSurf() && l <= 1 && r >= 479; }
 // x offset for a draw into the overlay: the 480 wide layout moves to the centre of the wide surface
 static inline double GuiDx() { return IntoGuiSurf() ? (ViewW() - 480) / 2 : 0; }
-// Hud: the HUD (drawn while no menu is open, top band y < 48) - parts in the left third of the
-// layout move left, in the right third right, by Hud's share of the margin (limited by HudAspect); the middle stays.
-static double GuiDxAt(double x, double y) {
-    if (!IntoGuiSurf()) return 0;
-    double m = (ViewW() - 480) / 2;
-    if (g_menuOpen || g_inMenuGui || g_cfg.hudPos <= 0) return m;
-    double out = m;
-    if (g_cfg.hudAspect > 0) { double a = (270 * g_cfg.hudAspect - 480) / 2; out = a < 0 ? 0 : a < m ? a : m; }
-    out *= g_cfg.hudPos > 1 ? 1 : g_cfg.hudPos;
-    if (y >= 48) return m;   // the HUD is the top band; tutorial pop-ups, prompts stay centred
-    return x < 160 ? m - out : x > 320 ? m + out : m;
+// ---------------------------------------------------------------------------------------
+// HUD: one place on the screen in every room (1.2.0.1).
+//
+// Which draws are the HUD: SCREEN's Draw GUI draws menus, map, pop-ups and the HUD in one event; the
+// HUD is gml lines 1459-1846 of it. The runner keeps a list of the gml functions being run, each frame
+// {previous, name, current line} (used for its error messages), so the current line can be read.
+//
+// Rooms narrower than the wide view: the picture is only as wide as the room (or 16:9), the HUD's place
+// is on the black sides. Each HUD draw then goes twice: into the game's GUI overlay (the part over the
+// picture, cut at its edge) and into an own surface g_hud.surf that spans the picture plus both sides.
+// That surface takes the same path as the overlay (x4 "back" size when the game composes its back
+// surface, then to the window when the game shows the back surface); only its parts left and right of
+// the picture are drawn, over sides painted black first.
+struct GmlFrame { GmlFrame* prev; const char* name; int line; };
+static GmlFrame** g_frames;          // the runner's "innermost gml frame" pointer
+int g_in64 = 0;               // inside SCREEN's Draw GUI
+static const int kHudLine0 = 1459, kHudLine1 = 1846;
+struct HudState {
+    bool redirect = false;           // this frame: narrow room, HUD also goes to the own surface
+    int overlay = -1;                // the game's GUI overlay surface (app_game_surface)
+    double view = 480;               // width of the picture in game pixels
+    int side = 0;                    // own surface: game pixels left and right of the picture
+    double dx[3] = { 0, 0, 0 };      // overlay shift of the HUD's left / middle / right part
+    int surf = -1, back = -1;        // own surfaces: (view + 2 side) x 270, the same x back scale
+    int w = 0, bw = 0, bh = 0;
+    bool drawn = false;              // HUD draws this frame
+    bool dirty = false;              // surf holds draws not yet composed into back
+    bool backDirty = false;          // back holds a HUD to show
+    double dim = 1;                  // 1 - what fades drawn after the HUD cover of it
+    int paint = 0;                   // frames left in which the sides are painted
+};
+static HudState g_hud;
+bool g_showPic = false;       // inside RefreshScreenSurface
+double g_pic[4];              // the picture's rectangle in the window (x, y, w, h), 0 = not seen
+
+// Builtins called by the mod itself: the runner's own functions, not the hooked table entries.
+static TRoutine OwnBuiltin(const char* name) {
+    for (Hook* h : g_hooks) if (h->orig && !strcmp(h->name, name)) return h->orig;
+    return FindBuiltin(name);
 }
-static inline double SprDx(int spr, double x, double y) { return spr == (int)g_reticleSpr && g_reticleSpr >= 0 ? GuiDx() : GuiDxAt(x, y); }
+static struct {
+    TRoutine create, free, exists, setTarget, resetTarget, clear, stretched, partExt, rectCol, blendExt, blend, blendOn, colWrite, getAlpha, setAlpha;
+    bool ok;
+} B;
+static double Call(TRoutine f, std::initializer_list<double> v) {
+    RValue r = rv_real(0), a[12];
+    int n = 0;
+    for (double d : v) a[n++] = rv_real(d);
+    f(&r, nullptr, nullptr, n, a);
+    return rv_is_number(r) || rv_kind(r) == VALUE_REF ? rv_num(r) : 0;
+}
+
+// The current line of SCREEN's Draw GUI, -1 = that event is not in the list.
+static int Draw64Line() {
+    if (!g_frames) return -1;
+    static const char* nm = nullptr;   // the runner's name string, compared by address once found
+    static ULONG_PTR lo = 0, hi = 0;   // main thread only
+    if (!hi) GetCurrentThreadStackLimits(&lo, &hi);
+    GmlFrame* f = *g_frames;
+    for (int i = 0; i < 12 && f; i++, f = f->prev) {
+        if ((ULONG_PTR)f < lo || (ULONG_PTR)f + sizeof(GmlFrame) > hi || ((ULONG_PTR)f & 7)) return -1;   // frames live on the stack
+        if (!nm && g_mod.InRData((uintptr_t)f->name) && !strcmp(f->name, "gml_Object_SCREEN_Draw_64")) nm = f->name;
+        if (nm && f->name == nm) return f->line;
+    }
+    return -1;
+}
+// The runner's list head, from the start of SCREEN's Draw GUI: mov rax,[head] ... mov [head],rax
+static void FindGmlFrames() {
+    uint8_t* f = (uint8_t*)GmlFuncAddr("Object_SCREEN_Draw_64");
+    if (f) for (int i = 0; i < 0x180 && !g_frames; i++) {
+        if (f[i] != 0x48 || f[i + 1] != 0x8B || f[i + 2] != 0x05) continue;
+        uint8_t* t = f + i + 7 + *(int32_t*)(f + i + 3);
+        if (!g_mod.InData((uintptr_t)t)) continue;
+        for (int k = i + 7; k < i + 64; k++)
+            if (f[k] == 0x48 && f[k + 1] == 0x89 && f[k + 2] == 0x05 && f + k + 7 + *(int32_t*)(f + k + 3) == t) { g_frames = (GmlFrame**)t; break; }
+    }
+    if (!g_frames) LogLine("NOT found: gml line list (the HUD is told apart by its height on the screen)");
+}
+static inline int TopTarget() { return g_tdepth > 0 && g_tdepth <= 64 ? g_tstack[g_tdepth - 1] : -1; }
+// A draw made now at height y is part of the HUD.
+static bool HudNow(double y) {
+    if (!g_in64 || g_inMenuGui || g_cfg.hudPos <= 0 || g_hud.overlay < 0 || TopTarget() != g_hud.overlay) return false;
+    if (g_frames) { int l = Draw64Line(); if (l >= 0) return l >= kHudLine0 && l <= kHudLine1; }
+    return !g_menuOpen && y < 48;   // as before 1.2.0.1: no menu open, top band
+}
+static inline int HudZone(double x) { return x < 160 ? 0 : x > 320 ? 2 : 1; }
+
+static bool SurfOk(int id) { return id >= 0 && Call(B.exists, { (double)id }) != 0; }
+static void ClearSurf(int id) {
+    int depth = g_tdepth;
+    Call(B.setTarget, { (double)id });
+    Call(B.clear, { 0, 0 });
+    Call(B.resetTarget, {});
+    g_tdepth = depth;
+}
+static void FreeHudSurfs() {
+    if (SurfOk(g_hud.surf)) Call(B.free, { (double)g_hud.surf });
+    if (SurfOk(g_hud.back)) Call(B.free, { (double)g_hud.back });
+    g_hud.surf = g_hud.back = -1;
+    g_hud.dirty = g_hud.backDirty = false;
+}
+// Both surfaces exist in the right size (they can get lost: fullscreen switch, device reset).
+static bool HudSurfs(int w, int bw, int bh) {
+    if (g_hud.w != w || g_hud.bw != bw || g_hud.bh != bh) { FreeHudSurfs(); g_hud.w = w; g_hud.bw = bw; g_hud.bh = bh; }
+    if (!SurfOk(g_hud.surf)) { g_hud.surf = (int)Call(B.create, { (double)w, 270 }); g_hud.dirty = false; if (!SurfOk(g_hud.surf)) return false; ClearSurf(g_hud.surf); }
+    if (!SurfOk(g_hud.back)) { g_hud.back = (int)Call(B.create, { (double)bw, (double)bh }); g_hud.backDirty = false; if (!SurfOk(g_hud.back)) return false; ClearSurf(g_hud.back); }
+    return true;
+}
+// Start of SCREEN's Draw GUI: where the HUD goes this frame.
+static void HudFrame() {
+    static int vOverlay = -2;
+    if (vOverlay == -2) vOverlay = VarId("app_game_surface");
+    g_hud.redirect = g_hud.drawn = false;
+    g_hud.dim = 1;
+    if (g_hud.dirty && SurfOk(g_hud.surf)) ClearSurf(g_hud.surf);
+    g_hud.dirty = false;
+    if (g_hud.paint > 0) g_hud.paint--;
+    g_hud.overlay = vOverlay >= 0 ? (int)GlobalNum(vOverlay, -1) : -1;
+    double V = ViewW(), T = WindowAspect(), full = floor(270 * T + 0.5);
+    bool wide = g_cfg.enabled && T > k169 + 0.02;
+    // no level (title, intro): no HUD there, nothing to do
+    bool narrow = wide && B.ok && g_roomIsLvl && !g_pillar && RoomWidth() > 0 && full - V >= 2;
+    if (!wide || g_cfg.hudPos <= 0 || (!narrow && V <= 481)) {
+        double m = g_active && !g_pillar ? (V - 480) / 2 : 0;
+        g_hud.dx[0] = g_hud.dx[1] = g_hud.dx[2] = m;
+        return;
+    }
+    auto share = [](double m) {          // how far out from the 16:9 place, m = the whole way to the edge
+        double out = m;
+        if (g_cfg.hudAspect > 0) { double a = (270 * g_cfg.hudAspect - 480) / 2; out = a < 0 ? 0 : a < m ? a : m; }
+        return out * (g_cfg.hudPos > 1 ? 1 : g_cfg.hudPos);
+    };
+    double m = (V - 480) / 2, out = share(m);
+    g_hud.dx[0] = m - out; g_hud.dx[1] = m; g_hud.dx[2] = m + out;   // inside the picture
+    if (!narrow) return;
+    double bh = GlobalNum(g_pairs[1].ih, 0), q = bh / 270;
+    if (g_hud.overlay < 0 || q < 1 || q > 16) return;
+    int side = (int)floor((full - V) / 2);
+    int w = (int)floor(V + 0.5) + 2 * side;
+    if (!HudSurfs(w, (int)floor(w * q + 0.5), (int)bh)) return;
+    // whole pixels on both surfaces, so the two halves of a sprite meet at the picture's edge
+    double m2 = (w - 480) / 2.0, out2 = share((full - 480) / 2);
+    g_hud.dx[0] = floor(m2 - out2 + 0.5) - side;
+    g_hud.dx[2] = floor(m2 + out2 + 0.5) - side;
+    static double lastV = 0;
+    if (lastV != V) { lastV = V; LogLine("HUD: room view %g of %g px, sides %d, shift %g / %g", V, full, side, g_hud.dx[0], g_hud.dx[2]); }
+    g_hud.view = V; g_hud.side = side;
+    g_hud.redirect = true;
+    g_hud.paint = 10;   // swap chain buffers keep old frames: go on painting after the last one
+}
+// The second copy of a HUD draw: draw(shift) runs with the own surface as the target.
+template <class F> static void HudCopy(double x, double y, F draw) {
+    if (!g_hud.redirect || !HudNow(y)) return;
+    g_hud.drawn = true;
+    int zone = HudZone(x);
+    if (zone == 1) return;   // the middle stays inside the picture
+    int depth = g_tdepth;
+    Call(B.setTarget, { (double)g_hud.surf });
+    draw(g_hud.dx[zone] + g_hud.side);
+    Call(B.resetTarget, {});
+    g_tdepth = depth;
+    g_hud.dirty = true;
+}
+// A fade over the whole picture drawn after the HUD covers the part on the sides as well.
+static void HudFade(double alpha) { if (g_hud.redirect && g_hud.drawn) g_hud.dim *= 1 - (alpha < 0 ? 0 : alpha > 1 ? 1 : alpha); }
+// After the game composed its overlay into the back surface (same blend state): ours into ours.
+static void HudCompose() {
+    if (!g_hud.dirty || !SurfOk(g_hud.surf) || !SurfOk(g_hud.back)) return;
+    int depth = g_tdepth;
+    Call(B.setTarget, { (double)g_hud.back });
+    Call(B.stretched, { (double)g_hud.surf, 0, 0, (double)g_hud.bw, (double)g_hud.bh });
+    Call(B.resetTarget, {});
+    g_tdepth = depth;
+    ClearSurf(g_hud.surf);
+    g_hud.dirty = false;
+    g_hud.backDirty = true;
+}
+// After the game showed its back surface: black sides, then the HUD's parts on them.
+static void HudShow() {
+    double px = g_pic[0], py = g_pic[1], pw = g_pic[2], ph = g_pic[3];
+    if (B.ok && g_hud.paint > 0 && px >= 1 && pw > 0 && ph > 0) {
+        double alpha = Call(B.getAlpha, {});
+        Call(B.blendOn, { 1 });
+        Call(B.blendExt, { 2, 6 });          // bm_one, bm_inv_src_alpha: the game's premultiplied alpha
+        Call(B.colWrite, { 1, 1, 1, 0 });
+        Call(B.setAlpha, { 1 });
+        Call(B.rectCol, { 0, py, px - 1, py + ph, 0, 0, 0, 0, 0 });
+        Call(B.rectCol, { px + pw, py, 2 * px + pw + 1, py + ph, 0, 0, 0, 0, 0 });
+        if (g_hud.backDirty && g_hud.redirect && g_hud.dim > 0.002 && SurfOk(g_hud.back)) {
+            double q = g_hud.bh / 270.0, sx = pw / (g_hud.view * q), sy = ph / g_hud.bh;
+            double sw = g_hud.side * q, x1 = (g_hud.side + g_hud.view) * q;
+            double c = floor(255 * g_hud.dim + 0.5), col = c + c * 256 + c * 65536;
+            Call(B.partExt, { (double)g_hud.back, 0, 0, sw, (double)g_hud.bh, px - sw * sx, py, sx, sy, col, g_hud.dim });
+            Call(B.partExt, { (double)g_hud.back, x1, 0, sw, (double)g_hud.bh, px + pw, py, sx, sy, col, g_hud.dim });
+        }
+        Call(B.setAlpha, { alpha });
+        Call(B.colWrite, { 1, 1, 1, 1 });
+        Call(B.blend, { 0 });
+    }
+    if (g_hud.backDirty && SurfOk(g_hud.back)) ClearSurf(g_hud.back);
+    g_hud.backDirty = false;
+    g_hud.drawn = false;   // what is drawn from here on (next frame's world) is no fade over the HUD
+}
+static void HudReady() {
+    FindGmlFrames();
+    const struct { TRoutine* f; const char* n; const char* n2; } need[] = {
+        { &B.create, "surface_create", nullptr }, { &B.free, "surface_free", nullptr }, { &B.exists, "surface_exists", nullptr },
+        { &B.setTarget, "surface_set_target", nullptr }, { &B.resetTarget, "surface_reset_target", nullptr },
+        { &B.clear, "draw_clear_alpha", nullptr }, { &B.stretched, "draw_surface_stretched", nullptr }, { &B.partExt, "draw_surface_part_ext", nullptr },
+        { &B.rectCol, "draw_rectangle_colour", "draw_rectangle_color" }, { &B.blendExt, "gpu_set_blendmode_ext", nullptr }, { &B.blend, "gpu_set_blendmode", nullptr },
+        { &B.blendOn, "gpu_set_blendenable", nullptr }, { &B.colWrite, "gpu_set_colourwriteenable", "gpu_set_colorwriteenable" },
+        { &B.getAlpha, "draw_get_alpha", nullptr }, { &B.setAlpha, "draw_set_alpha", nullptr },
+    };
+    B.ok = true;
+    for (auto& n : need) {
+        *n.f = OwnBuiltin(n.n);
+        if (!*n.f && n.n2) *n.f = OwnBuiltin(n.n2);
+        if (!*n.f) { B.ok = false; LogLine("NOT found: %s (HUD in narrow rooms stays inside the picture)", n.n); }
+    }
+}
+// x offset of a draw: HUD parts by the Hud setting (left third of the layout to the left, right third to
+// the right), everything else of a Draw GUI laid out for 480 to the centre. Draws into the overlay from
+// anywhere else (foreground parallax objects, the outfit menu) have view coordinates already: no offset.
+static double GuiDxAt(double x, double y) {
+    if (HudNow(y)) return g_hud.dx[HudZone(x)];
+    return g_inGui ? GuiDx() : 0;
+}
+static inline double SprDx(int spr, double x, double y) { return spr == (int)g_reticleSpr && g_reticleSpr >= 0 ? (g_inGui ? GuiDx() : 0) : GuiDxAt(x, y); }
+static inline bool Reticle(int spr) { return g_reticleSpr >= 0 && spr == (int)g_reticleSpr; }
 typedef void (*FnRect)(float x1, float y1, float x2, float y2, bool outline);
 static FnRect oRect;
 static void D_Rect(float x1, float y1, float x2, float y2, bool outline) {
-    float l = x1 < x2 ? x1 : x2, r = x1 < x2 ? x2 : x1;
+    float l = x1 < x2 ? x1 : x2, r = x1 < x2 ? x2 : x1, t = y1 < y2 ? y1 : y2;
+    if (g_hud.redirect && g_hud.drawn && !outline && l <= 1 && r >= 479 && fabs(y2 - y1) >= 268 && TopTarget() == g_hud.overlay) HudFade(Call(B.getAlpha, {}));
+    HudCopy(l, t, [&](double dx) { oRect(x1 + (float)dx, y1, x2 + (float)dx, y2, outline); });
     if (!outline && GuiFullWidth(l, r)) {
         float L = -2, R = (float)ViewW() + 2;
         if (x1 <= x2) { x1 = L; x2 = R; } else { x2 = L; x1 = R; }
-    } else if (double dx = GuiDxAt(l, y1 < y2 ? y1 : y2)) {
+    } else if (double dx = GuiDxAt(l, t)) {
         x1 += (float)dx; x2 += (float)dx;
     }
     DUMP("  rect %g,%g %g,%g%s (in %d menu %d)", x1, y1, x2, y2, outline ? " outline" : "", g_inGui, g_inMenuGui);
     oRect(x1, y1, x2, y2, outline);
 }
-static TRoutine fSprW, fSprXo;
-struct SprWX { double w, xo; };
+static TRoutine fSprW, fSprH, fSprXo;
+struct SprWX { double w, xo, h; };
 static SprWX SprInfo(int spr) {
     static std::map<int, SprWX> cache;
     auto it = cache.find(spr);
     if (it != cache.end()) return it->second;
-    SprWX v = { 0, 0 };
-    if (fSprW && fSprXo) {
+    SprWX v = { 0, 0, 0 };
+    if (fSprW && fSprXo && fSprH) {
         RValue a = rv_real(spr), r = rv_real(0);
         fSprW(&r, nullptr, nullptr, 1, &a); v.w = rv_is_number(r) ? rv_num(r) : 0;
         r = rv_real(0);
         fSprXo(&r, nullptr, nullptr, 1, &a); v.xo = rv_is_number(r) ? rv_num(r) : 0;
+        r = rv_real(0);
+        fSprH(&r, nullptr, nullptr, 1, &a); v.h = rv_is_number(r) ? rv_num(r) : 0;
     }
     cache[spr] = v;
     return v;
@@ -739,6 +990,15 @@ static RValue* D_W2W(void* s, void* o, RValue* r, int n, RValue** a) {
     return res;
 }
 static void D_SprExt(void* self, int spr, float sub, float x, float y, float xs, float ys, float rot, int col, float alpha) {
+    // HUD in a narrow room: its part on the sides, and what later full-screen fades cover of it
+    if (g_hud.redirect && (g_in64 || g_hud.drawn)) {
+        SprWX si = SprInfo(spr);
+        if (g_hud.drawn && rot == 0 && x <= 1 && y <= 1 && si.w * fabs(xs) >= 470 && si.h * fabs(ys) >= 269) HudFade(alpha);
+        if (!Reticle(spr)) {
+            double x0 = x - si.xo * xs, x1 = x0 + si.w * xs;
+            HudCopy(rot != 0 ? x : x0 < x1 ? x0 : x1, y, [&](double dx) { oSprExt(self, spr, sub, x + (float)dx, y, xs, ys, rot, col, alpha); });
+        }
+    }
     // a 1 px sprite stretched over the full height of a non-overlay target (the death screen's red
     // fade on the 4x back surface: 480 x 1080 at 0,0) covers the target's full width (user 12-10)
     if (g_active && g_inGui && rot == 0 && !IntoGuiSurf() && x <= 1 && xs > 0 && ys >= 200 && g_tdepth > 0 && g_tdepth <= 64) {
@@ -764,7 +1024,7 @@ static void D_SprExt(void* self, int spr, float sub, float x, float y, float xs,
         double x0 = x - si.xo * xs, x1 = x0 + si.w * xs;
         double l = x0 < x1 ? x0 : x1, r = x0 < x1 ? x1 : x0;
         // a small sprite stretched over the layout = a fill; a 480 wide one = a full-screen image
-        if (si.w > 0 && (si.w <= 64 || si.w >= 470) && GuiFullWidth(l, r)) {
+        if (si.w > 0 && (si.w <= 64 || (si.w >= 470 && g_inGui)) && GuiFullWidth(l, r)) {
             double L = -2, R = ViewW() + 2, k = (R - L) / (r - l);
             x = (float)(L + (x - l) * k);
             xs = (float)(xs * k);
@@ -773,6 +1033,8 @@ static void D_SprExt(void* self, int spr, float sub, float x, float y, float xs,
             // game's full-height black frame column (sprite 4, x 0, 1x270): its right twin ends up
             // past the wide screen, so on the wide screen the left one is dropped too (user 12-09)
             if (g_active && ys >= 269) return;
+        } else if (!g_inGui && si.w <= 1 && ys >= 269 && l >= ViewW() - 3) {
+            return;   // that right twin: at the wide view's last column (up to 1.2.1 the offset moved it out)
         } else if (l >= 478 && r <= 481) {
             x += (float)(ViewW() - 480);   // and one at the right edge moves to the screen's right edge
         } else {
@@ -780,6 +1042,10 @@ static void D_SprExt(void* self, int spr, float sub, float x, float y, float xs,
         }
     } else if (rot != 0) {
         x += (float)SprDx(spr, x, y);
+    } else if (!Reticle(spr) && HudNow(y)) {   // 16:9 picture (mod inactive in this room), HUD on the sides
+        SprWX si = SprInfo(spr);
+        double x0 = x - si.xo * xs, x1 = x0 + si.w * xs;
+        x += (float)g_hud.dx[HudZone(x0 < x1 ? x0 : x1)];
     }
     DUMP("  sprite_ext %d at %g,%g scale %g,%g rot %g (in %d menu %d)", spr, x, y, xs, ys, rot, g_inGui, g_inMenuGui);
     oSprExt(self, spr, sub, x, y, xs, ys, rot, col, alpha);
@@ -787,6 +1053,7 @@ static void D_SprExt(void* self, int spr, float sub, float x, float y, float xs,
 typedef void (*FnSpr)(void* self, int spr, float sub, float x, float y);
 static FnSpr oSpr;
 static void D_Spr(void* self, int spr, float sub, float x, float y) {
+    if (!Reticle(spr)) HudCopy(x, y, [&](double dx) { oSpr(self, spr, sub, x + (float)dx, y); });
     x += (float)SprDx(spr, x, y);
     DUMP("  sprite %d at %g,%g (in %d menu %d)", spr, x, y, g_inGui, g_inMenuGui);
     oSpr(self, spr, sub, x, y);
@@ -794,6 +1061,7 @@ static void D_Spr(void* self, int spr, float sub, float x, float y) {
 typedef void (*FnSprPart)(void* self, int spr, int sub, float left, float top, float w, float h, float x, float y);
 static FnSprPart oSprPart;
 static void D_SprPart(void* self, int spr, int sub, float left, float top, float w, float h, float x, float y) {
+    if (!Reticle(spr)) HudCopy(x, y, [&](double dx) { oSprPart(self, spr, sub, left, top, w, h, x + (float)dx, y); });
     x += (float)SprDx(spr, x, y);
     DUMP("  sprite_part %d %gx%g at %g,%g (in %d menu %d)", spr, w, h, x, y, g_inGui, g_inMenuGui);
     oSprPart(self, spr, sub, left, top, w, h, x, y);
@@ -828,6 +1096,12 @@ static void StretchedCommon(Hook* h, RValue* r, void* self, void* other, int arg
     if (argc >= 6 && rv_is_number(args[2]) && rv_is_number(args[4])) {
         double x = rv_num(args[2]), w = rv_num(args[4]);
         double l = w >= 0 ? x : x + w, rr = w >= 0 ? x + w : x;
+        if (argc <= 8) HudCopy(l, rv_num(args[3]), [&](double dx) {
+            RValue c[8], res = rv_real(0);   // copy: the call may change its arguments
+            for (int i = 0; i < argc; i++) c[i] = args[i];
+            c[2] = rv_real(x + dx);
+            CallOrig(h, &res, self, other, argc, c);
+        });
         if (GuiFullWidth(l, rr)) {
             double L = -2, R = ViewW() + 2;
             rv_set_real(args[2], w >= 0 ? L : R);
@@ -840,19 +1114,24 @@ static void StretchedCommon(Hook* h, RValue* r, void* self, void* other, int arg
     CallOrig(h, r, self, other, argc, args);
 }
 static void H_Stretched(RValue* r, void* s, void* o, int n, RValue* a) { StretchedCommon(hStretched, r, s, o, n, a); }
-static void H_StretchedExt(RValue* r, void* s, void* o, int n, RValue* a) { StretchedCommon(hStretchedExt, r, s, o, n, a); }
+static void LogDistinct(const char* nm, int n, RValue* a);
+static void H_StretchedExt(RValue* r, void* s, void* o, int n, RValue* a) { if (g_cfg.debug) LogDistinct("draw_sprite_stretched_ext", n, a); StretchedCommon(hStretchedExt, r, s, o, n, a); }
 
+// The video being drawn over a view wider than 16:9 (target = a view-sized surface).
+static bool VideoWide() {
+    if (!g_inVideo || !g_active || g_pillar || ViewW() <= 481) return false;
+    int t = TopTarget();
+    return t >= 0 && fabs(SurfDim(hSurfW, rv_real(t)) - ViewW()) < 1;
+}
 static Hook* hDSStr;
 // RefreshBackSurface composes the GUI overlay surface (ViewW x 270) into the back surface (2x):
 // remember its id - draws into it are moved right by the margin (GuiDx), fills widened.
 // debug: draw_sprite_stretched_ext / draw_rectangle_colour / draw_sprite_ext outside the overlay, each distinct call once
-static Hook *hSprStrExt;
 static void LogDistinct(const char* nm, int n, RValue* a) {
     static std::map<std::string, int> seen;
     std::string k = std::string(nm) + "(" + FormatArgs(n, a) + ")";
     if (seen.size() < 80 && !seen.count(k)) { seen[k] = 1; LogLine("%s target %d gui %d", k.c_str(), g_tdepth > 0 && g_tdepth <= 64 ? g_tstack[g_tdepth - 1] : -1, g_inGui); }
 }
-static void H_SprStrExt(RValue* r, void* s, void* o, int n, RValue* a) { if (g_cfg.debug) LogDistinct("draw_sprite_stretched_ext", n, a); CallOrig(hSprStrExt, r, s, o, n, a); }
 static void H_DSStr(RValue* r, void* s, void* o, int n, RValue* a) {
     if (g_cfg.debug) {   // each distinct call once: surface size + args
         static std::map<std::string, int> seen;
@@ -864,7 +1143,21 @@ static void H_DSStr(RValue* r, void* s, void* o, int n, RValue* a) {
         if (id != g_guiSurf) LogLine("GUI overlay surface: %d", id);
         g_guiSurf = id;
     }
+    if (n >= 5 && rv_is_number(a[1]) && rv_is_number(a[2]) && rv_is_number(a[3]) && rv_is_number(a[4])) {
+        if (g_showPic) for (int i = 0; i < 4; i++) g_pic[i] = rv_num(a[i + 1]);
+        if (VideoWide()) { rv_set_real(a[1], (ViewW() - 480) / 2); rv_set_real(a[3], 480); }
+    }
     CallOrig(hDSStr, r, s, o, n, a);
+}
+// the other path of the video drawing: a textured quad over the view
+static Hook* hVertexTex;
+static void H_VertexTex(RValue* r, void* s, void* o, int n, RValue* a) {
+    if (g_inVideo && n >= 1 && rv_is_number(a[0]) && VideoWide()) {
+        static int vX = VarId("XView_0");
+        double left = vX >= 0 ? GlobalNum(vX, 0) : 0;
+        rv_set_real(a[0], (ViewW() - 480) / 2 + (rv_num(a[0]) > left + 1 ? 480 : 0));
+    }
+    CallOrig(hVertexTex, r, s, o, n, a);
 }
 
 // [Debug] F9 toggles "HUD always shown": the char's hud*T timers are held high.
@@ -1056,6 +1349,14 @@ template <int I> static void H_Shift(RValue* r, void* s, void* o, int n, RValue*
         DistortFillRight(strip);
         return;
     }
+    if (g_hud.redirect && n <= 16 && sh.xi < n && rv_is_number(a[sh.xi]) && sh.xi + 1 < n && rv_is_number(a[sh.xi + 1]))
+        HudCopy(rv_num(a[sh.xi]), rv_num(a[sh.xi + 1]), [&](double dx) {
+            RValue c[16], res = rv_real(0);   // copy: the call may change its arguments
+            for (int i = 0; i < n; i++) c[i] = a[i];
+            c[sh.xi] = rv_real(rv_num(a[sh.xi]) + dx);
+            if (sh.xi2 >= 0 && sh.xi2 < n && rv_is_number(a[sh.xi2])) c[sh.xi2] = rv_real(rv_num(a[sh.xi2]) + dx);
+            CallOrig(sh.h, &res, s, o, n, c);
+        });
     if (double dx = GuiDxAt(sh.xi < n && rv_is_number(a[sh.xi]) ? rv_num(a[sh.xi]) : 240,
                             sh.xi + 1 < n && rv_is_number(a[sh.xi + 1]) ? rv_num(a[sh.xi + 1]) : 0)) {
         if (sh.xi < n && rv_is_number(a[sh.xi])) rv_set_real(a[sh.xi], rv_num(a[sh.xi]) + dx);
@@ -1079,7 +1380,7 @@ void UltrawideRegister() {
     hCamGetX = AddHook("camera_get_view_x", H_CamGetX, LOG_NONE);
     hStretched = AddHook("draw_sprite_stretched", H_Stretched, LOG_NONE);
     hDSStr = AddHook("draw_surface_stretched", H_DSStr, LOG_NONE);
-    hSprStrExt = AddHook("draw_sprite_stretched_ext", H_SprStrExt, LOG_NONE);
+    hVertexTex = AddHook("draw_vertex_texture", H_VertexTex, LOG_NONE);
     hStretchedExt = AddHook("draw_sprite_stretched_ext", H_StretchedExt, LOG_NONE);
     hRoomGetName = ResolveOnly("room_get_name");
     hRoomGoto = AddHook("room_goto", H_RoomGoto, LOG_NONE);
@@ -1118,6 +1419,8 @@ void UltrawideReady() {
     HookGml("Object_SCREEN_Draw_75", (void*)D_Draw75, (void**)&oDraw75);
     HookGml("Script_SwitchToBackSurface", (void*)D_SwitchBack, (void**)&oSwitchBack);
     HookGml("Script_RefreshBackSurface", (void*)D_RefreshBack, (void**)&oRefreshBack);
+    HookGml("Script_RefreshScreenSurface", (void*)D_RefreshScreen, (void**)&oRefreshScreen);
+    HookGml("Script_hld_video_draw", (void*)D_Video, (void**)&oVideo);
     HookGml("Script_ValidateSurface", (void*)D_Validate, (void**)&oValidate);
     HookGml("Script_DistortionSetup", (void*)D_Distort, (void**)&oDistort);
     HookGml("Script_ScreenSurfDraw", (void*)D_ScreenDraw, (void**)&oScreenDraw);
@@ -1132,6 +1435,7 @@ void UltrawideReady() {
 
     fSprW = FindBuiltin("sprite_get_width");
     fSprXo = FindBuiltin("sprite_get_xoffset");
+    fSprH = FindBuiltin("sprite_get_height");
     // runner internals (2023 runner, same code as Crypt Custodian's): SetTarget, target pop
     oSetTarget = (FnSetTarget)InlineHook(g_mod.base + 0x16B4300, "48 89 5C 24 18 48 89 6C 24 20 56 57 41 54 41 56 41 57", 18, (void*)D_SetTarget, "SetTarget");
     {
@@ -1157,6 +1461,8 @@ void UltrawideReady() {
             if (!PatchJump(g, sig, 32, (void*)D_MouseX, "mouse_x getter")) fMouseXRaw = nullptr;
         } else LogLine("NOT hooked: mouse_x getter (bytes differ)");
     }
+    HudReady();
+    if (!oRefreshScreen || !oRefreshBack || !oSetTarget || !oPopTarget) B.ok = false;   // no redirect without all of its parts
     HookVarRef();
     ScanLevels();
     {
