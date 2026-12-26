@@ -2,7 +2,7 @@
 #include <string>
 #include <windows.h>
 
-#define UW_VERSION "1.2.0.1"
+#define UW_VERSION "1.2.0.2"
 
 struct Config {
     bool enabled = true;

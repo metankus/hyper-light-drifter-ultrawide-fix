@@ -6,9 +6,10 @@ An **ultrawide / widescreen fix for Hyper Light Drifter** on PC. The game normal
 
 **[Download the latest version](https://github.com/metankus/hyper-light-drifter-ultrawide-fix/releases/latest)** (the `.zip` under Assets) and extract it into the game folder. Details below.
 
-NOTE: version 1.2.0.1 is UNTESTED IN-GAME. All changes since 1.2.0 were made
-from code analysis only. If anything looks or feels wrong, use 1.2.0, the last
-version tested in the game, and please report it.
+NOTE: version 1.2.0.2 is UNTESTED IN-GAME except for the fixes marked as
+checked under CHANGES. The other changes since 1.2.0 were made from code
+analysis only. If anything looks or feels wrong, use 1.2.0, the last fully
+tested version, and please report it.
 
 ## What it does
 
@@ -77,14 +78,8 @@ the file must be on their own lines (starting with ;), not after a value.
 
 ## Known issues
 
-- In the early cutscene with the giant dark robot, the dark background does not
-  reach the right side of the picture: a strip of the normal scenery stays
-  visible there.
-- When the player dies, the character jumps to the left just before the death
-  animation and the animation plays there.
 - During the short screen-glitch effect, the extra area on the right is shown
   without the glitch's row shifts (its colour wash still applies).
-- One of the tutorial pop-ups may sit slightly left of the center.
 - Co-op was not tested.
 
 ## Uninstall
@@ -144,6 +139,17 @@ The source code can be built with Visual Studio 2022 (C++ x64 build tools) by
 running build.bat; the result is build\version.dll.
 
 ## Changes
+
+### 1.2.0.2
+
+- Fixed (checked in the game): in the early cutscene with the giant dark robot
+  a strip of the normal scenery stayed visible at the right side.
+- Fixed (checked in the game): when the player died, the character jumped to
+  the left just before the death animation.
+- Changed: the pop-up next to the character can use the full width of the
+  picture; it was held inside the middle 16:9 area.
+- The tutorial pop-up that sat slightly left of the center in an earlier
+  version is no longer off in the game.
 
 ### 1.2.0.1
 

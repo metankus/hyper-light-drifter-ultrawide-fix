@@ -989,7 +989,60 @@ static RValue* D_W2W(void* s, void* o, RValue* r, int n, RValue** a) {
     }
     return res;
 }
+// The one background of the game with a fixed width: spr_HalBG (480x270) at the view's left edge, drawn by
+// SCREEN Draw_0 line 163 in the robot scene (room 262) only; every other room stretches it to WView_0.
+static const int kHalBg = 3409;
+// The dying drifter (shadow, body): SCREEN Draw_64 lines 1949/1959 draw it on the back surface at
+// (x - XView_0) * guiRatio, with the XView_0 GuiEvent has moved -> the shift is given back in the same units
+// (guiRatio there = back surface width / WView_0, set by SwitchToBackSurface).
+static const int kDeathLine0 = 1945, kDeathLine1 = 1959;
+static double DeathDx() {
+    if (!g_in64 || g_xViewShift == 0 || IntoGuiSurf()) return 0;
+    int l = Draw64Line();
+    if (l < kDeathLine0 || l > kDeathLine1) return 0;
+    static int id = -2;
+    if (id == -2) id = VarId("guiRatio");
+    RValue* v = id >= 0 ? GlobalVar(id) : nullptr;
+    return v && rv_is_number(*v) ? g_xViewShift * rv_num(*v) : 0;
+}
+// The pop-up next to the character (SCREEN Draw_64 lines 481/482) is kept on screen with
+// max(x, XView_0 + w), min(x, XView_0 + vw - w). Both read 16:9 values there, which held it inside the
+// middle 480 px: the limits move out to the edges of the wide view.
+typedef RValue* (*FnMinMax)(RValue* ret, int argc, RValue** args);
+static FnMinMax oGmlMax, oGmlMin;
+static RValue* D_PopupMax(RValue* ret, int argc, RValue** a) {
+    if (g_xViewShift != 0 && argc == 2 && rv_is_number(*a[1])) rv_set_real(*a[1], rv_num(*a[1]) - g_xViewShift);
+    return oGmlMax(ret, argc, a);
+}
+static RValue* D_PopupMin(RValue* ret, int argc, RValue** a) {
+    if (g_xViewShift != 0 && argc == 2 && rv_is_number(*a[1])) rv_set_real(*a[1], rv_num(*a[1]) + g_xViewShift);
+    return oGmlMin(ret, argc, a);
+}
+// One E8 call inside SCREEN Draw_64 -> near stub -> detour.
+static bool RetargetCall64(uint32_t siteRva, uint32_t targetRva, void* detour, const char* what) {
+    uint8_t* site = g_mod.base + siteRva; uint8_t* target = g_mod.base + targetRva;
+    const char* own = GmlFuncOf(site);
+    uint8_t* stub = nullptr;
+    if (own && !strcmp(own, "Object_SCREEN_Draw_64") && site[0] == 0xE8 && site + 5 + *(int32_t*)(site + 1) == target) stub = AllocNearExe(16);
+    if (!stub) { LogLine("NOT hooked: %s (call differs)", what); return false; }
+    stub[0] = 0xFF; stub[1] = 0x25; *(int32_t*)(stub + 2) = 0; *(void**)(stub + 6) = detour;   // jmp [rip+0]
+    int32_t rel = (int32_t)(stub - (site + 5));
+    WriteGameCode(site + 1, &rel, 4);
+    return true;
+}
+static void HookPopupClamp() {
+    oGmlMax = (FnMinMax)(g_mod.base + 0x1697890);
+    oGmlMin = (FnMinMax)(g_mod.base + 0x16979D0);
+    bool a = RetargetCall64(0xB7083E, 0x1697890, (void*)D_PopupMax, "pop-up left limit");
+    bool b = RetargetCall64(0xB70980, 0x16979D0, (void*)D_PopupMin, "pop-up right limit");
+    if (a && b) LogLine("pop-up limits: 2/2 calls");
+}
 static void D_SprExt(void* self, int spr, float sub, float x, float y, float xs, float ys, float rot, int col, float alpha) {
+    if (spr == kHalBg && !g_inGui && g_active && !g_pillar && xs == 1 && rot == 0 && ViewW() > 481) {
+        SprWX si = SprInfo(spr);
+        if (si.w == 480 && si.h == 270) xs = (float)(ViewW() / 480);
+    }
+    if (g_in64) x += (float)DeathDx();
     // HUD in a narrow room: its part on the sides, and what later full-screen fades cover of it
     if (g_hud.redirect && (g_in64 || g_hud.drawn)) {
         SprWX si = SprInfo(spr);
@@ -1446,6 +1499,7 @@ void UltrawideReady() {
         else LogLine("NOT hooked: target pop (bytes differ)");
     }
     oRect = (FnRect)InlineHook(g_mod.base + 0x168F230, "48 83 EC 58 0F B6 84 24 80 00 00 00 88 44 24 40", 16, (void*)D_Rect, "draw_rectangle");
+    HookPopupClamp();
     // draw_sprite_ext fast path: 0x80 after draw_sprite's (as in CC's runner); args read from the stack
     // as (self, spr, sub, x, y, xs, ys, rot, col, alpha) - checked by disassembly 2026-12-08
     oSprExt = (FnSprExt)InlineHook(g_mod.base + 0x168D1B0, "48 89 5C 24 08 57 48 83 EC 70 0F 29 74 24 60", 15, (void*)D_SprExt, "draw_sprite_ext");
