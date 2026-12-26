@@ -77,6 +77,11 @@ the file must be on their own lines (starting with ;), not after a value.
 
 ## Known issues
 
+- In the early cutscene with the giant dark robot, the dark background does not
+  reach the right side of the picture: a strip of the normal scenery stays
+  visible there.
+- When the player dies, the character jumps to the left just before the death
+  animation and the animation plays there.
 - During the short screen-glitch effect, the extra area on the right is shown
   without the glitch's row shifts (its colour wash still applies).
 - One of the tutorial pop-ups may sit slightly left of the center.
@@ -142,7 +147,7 @@ running build.bat; the result is build\version.dll.
 
 ### 1.2.0.1
 
-- UNTESTED IN-GAME: made from code analysis only, not played yet.
+- UNTESTED IN-GAME: made from code analysis only. See also KNOWN ISSUES.
 - Changed: the gameplay HUD is meant to stay at the same place on the screen
   in every room. In rooms narrower than the screen it is drawn over the black
   bars instead of moving inwards with the picture.
