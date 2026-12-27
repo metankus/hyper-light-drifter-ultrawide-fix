@@ -81,6 +81,10 @@ the file must be on their own lines (starting with ;), not after a value.
 - During the short screen-glitch effect, the extra area on the right is shown
   without the glitch's row shifts (its colour wash still applies).
 - Co-op was not tested.
+- Two rooms with a distant view (the cliff in the intro, the titan in the
+  north): the background picture may end just inside the ultrawide view, as a
+  small empty corner or a hard edge. Found in the game data, not checked
+  in-game.
 
 ## Uninstall
 
